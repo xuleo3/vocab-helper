@@ -20,6 +20,7 @@ import {
   renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer,
   startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer,
   toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage,
+  startUnitAudioCache, cancelUnitAudioCache,
   checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark,
   setCardPracticeDir, checkCardPractice, speakCurrentCard,
   openWordModal, openEditWordModal
@@ -237,6 +238,8 @@ function dispatchAction(action, el) {
     case 'wanglu-play-green': startContinuousPlayer('wanglu', { greenOnly: true }); break;
     case 'wanglu-green': toggleWangluGreenInPlace(el.dataset.wid); break;
     case 'wanglu-green-clear': clearUnitWangluGreen(render); break;
+    case 'cache-unit-audio': startUnitAudioCache(render); break;
+    case 'cancel-unit-audio': cancelUnitAudioCache(render); break;
 
     // Word detail, editing & inline toggles
     case 'word-detail':

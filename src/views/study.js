@@ -16,7 +16,7 @@ import {
 } from '../core/store.js';
 import { ORAL_PLAN } from '../core/catalog.js';
 import { stageLabel } from '../core/srs.js';
-import { speakWord, speak, stopSpeech, preloadItems } from '../core/speech.js';
+import { speakWord, speak, stopSpeech, preloadItems, cacheWordsNeuralAudio } from '../core/speech.js';
 import { esc, debounce } from '../core/utils.js';
 import {
   examBadge, posBadge, speakBtn, meaningPreview, renderWordDetails,
@@ -42,6 +42,14 @@ const cardState = {
 let currentBrowseIds = [];
 let currentStudyBookId = '';
 let currentStudyUnitId = '';
+
+// Unit offline neural audio batch-cache state
+const audioCacheTask = {
+  running: false,
+  ctrl: null,
+  done: 0,
+  total: 0
+};
 
 // Unified continuous player for Wanglu listening & Oral shadowing
 const player = {
@@ -580,6 +588,11 @@ function renderStudyList(book, words, unitId, listMode) {
         <button class="seg-btn ${listMode === 'dictation' ? 'active' : ''}" type="button" data-action="set-list-mode" data-lmode="dictation">遮词默写</button>
       </div>
     ` : ''}
+    ${words.length ? (
+      audioCacheTask.running
+        ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
+        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元微软神经网络美音离线存进浏览器，出门无 VPN 也可听">⬇️ 缓存本单元语音</button>`
+    ) : ''}
     <span class="muted small">${kw ? `匹配 ${filtered.length} / ` : ''}${words.length} ${isOral ? '句' : '词'}</span>
   </div>`;
 
@@ -954,6 +967,60 @@ export function clearUnitWangluGreen(rerender) {
     toast('已清空本单元绿色标记');
     rerender();
   }, { yesText: '清空' });
+}
+
+export function cancelUnitAudioCache(rerender) {
+  if (audioCacheTask.ctrl) {
+    try { audioCacheTask.ctrl.abort(); } catch (e) {}
+  }
+  audioCacheTask.running = false;
+  if (rerender) rerender();
+}
+
+export async function startUnitAudioCache(rerender) {
+  if (audioCacheTask.running) return;
+  const allWords = getCurrentWords();
+  if (!allWords.length) { toast('当前单元没有单词', 'error'); return; }
+
+  // Cap at 150 words if viewing entire book so browser won't queue 5000 requests at once
+  const batch = (!currentStudyUnitId && allWords.length > 150) ? allWords.slice(0, 150) : allWords;
+  if (!currentStudyUnitId && allWords.length > 150) {
+    toast('未选单元，本次将先离线缓存前 150 个词（建议先选具体单元）');
+  }
+
+  const ctrl = new AbortController();
+  audioCacheTask.running = true;
+  audioCacheTask.ctrl = ctrl;
+  audioCacheTask.done = 0;
+  audioCacheTask.total = batch.length;
+  if (rerender) rerender();
+
+  const book = getCurrentBook();
+  const st = getState().settings || {};
+  const opts = (book && book.kind === 'listening' && st.wangluAccent === 'uk')
+    ? { accent: 'en-GB' }
+    : {};
+
+  const res = await cacheWordsNeuralAudio(batch, opts, (p) => {
+    audioCacheTask.done = p.done;
+    audioCacheTask.total = p.total;
+    const badge = document.getElementById('unitCacheProg');
+    if (badge) badge.textContent = `正在缓存神经语音 ${p.done}/${p.total}…`;
+  }, ctrl.signal);
+
+  audioCacheTask.running = false;
+  audioCacheTask.ctrl = null;
+  if (rerender) rerender();
+
+  if (res.unavailable) {
+    toast('当前网络无法连接神经语音服务器：请在家同 Wi-Fi 直连电脑缓存，或临时开一下 VPN 缓存一次即可永久离线听', 'error', 4600);
+  } else if (res.aborted) {
+    toast(`已取消，已完成 ${res.newlyCached} 条新缓存`);
+  } else if (res.failed > 0 && res.newlyCached === 0 && res.skipped === 0) {
+    toast('缓存失败，请检查网络连接', 'error');
+  } else {
+    toast(`✅ 已离线缓存 ${res.newlyCached} 条神经美音（跳过已缓存 ${res.skipped} 条，出门无 VPN 可听）`, 'success', 3800);
+  }
 }
 
 // ---------- Word Detail & Real Working Edit Modal ----------

@@ -11,7 +11,8 @@ import {
 } from '../core/store.js';
 import { exportSceneSyncObject, mergeSceneSyncObject } from '../core/sceneStore.js';
 import {
-  NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache
+  NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache,
+  resetCloudProbe, probeCapabilities
 } from '../core/speech.js';
 import {
   getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
@@ -108,6 +109,20 @@ export function renderSettings() {
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
         <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
       </div>
+
+      ${vStatus.lanUrls && vStatus.lanUrls.length ? `
+        <div class="quiz-note ok" style="margin-top:14px">
+          <div style="font-weight:800;margin-bottom:4px">📱 手机免 VPN 同 Wi-Fi 直连（直享本机微软神经美音）</div>
+          <div class="small" style="margin-bottom:8px">手机与电脑连同一个 Wi-Fi，用手机浏览器打开下面网址即可免 VPN 秒开、同步听到本机高清神经语音并可一键缓存单元语音：</div>
+          ${vStatus.lanUrls.map((u) => `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
+              <code>${esc(u)}</code>
+              <button class="btn btn-xs btn-primary" type="button" data-action="copy-lan-url" data-url="${esc(u)}">📋 复制链接</button>
+            </div>
+          `).join('')}
+          <div class="muted small" style="margin-top:6px">提示：如手机首次打不开，请在 Windows 防火墙中允许 Python 或放行该端口。</div>
+        </div>
+      ` : ''}
     </div>
 
     <div class="section-title"><h2>🧠 判分与学习目标</h2></div>
@@ -162,6 +177,15 @@ export function renderSettings() {
       <p class="muted small" id="cloudStatus" style="margin-top:10px">
         ${pass ? '同步口令已就绪 ✓' : '未设置同步口令。'}
       </p>
+
+      <div class="form-group" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+        <label>🌐 自定义云端域名（选填：绑自己域名实现 4G/5G 全免 VPN）</label>
+        <div class="btn-row tight">
+          <input class="input" style="flex:1" id="clOrigin" type="url" value="${esc(s.cloudOrigin || '')}" placeholder="默认 https://vocab-helper-blond.vercel.app">
+          <button class="btn" type="button" data-action="cloud-save-origin">保存域名</button>
+        </div>
+        <div class="muted small" style="margin-top:4px">如果后续在 Vercel 绑定了自己的独立域名（如 <code>https://vocab.yourdomain.xyz</code>），填在这里保存即可同时让云同步和云端神经语音免 VPN 直连；留空恢复默认。</div>
+      </div>
     </div>
 
     <div class="section-title"><h2>🎨 外观与数据备份</h2></div>
@@ -234,6 +258,31 @@ export function handleSettingsAction(action, el, rerender) {
         toast('语音缓存已清理');
         rerender();
       });
+      return true;
+    }
+    case 'copy-lan-url': {
+      const url = el.dataset.url || '';
+      if (!url) return true;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url)
+          .then(() => toast('手机直连网址已复制 📋', 'success'))
+          .catch(() => toast(`请手动复制：${url}`));
+      } else {
+        toast(`手机打开：${url}`);
+      }
+      return true;
+    }
+    case 'cloud-save-origin': {
+      const raw = (document.getElementById('clOrigin')?.value || '').trim().replace(/\/+$/, '');
+      if (raw && !/^https?:\/\/[^/]+$/i.test(raw)) {
+        toast('请输入完整域名，例如 https://vocab.example.xyz（或留空恢复默认）', 'error');
+        return true;
+      }
+      setSettings({ cloudOrigin: raw });
+      resetCloudProbe();
+      probeCapabilities();
+      toast(raw ? `已切换到自定义云端域名：${raw}` : '已恢复默认云端域名', 'success');
+      rerender();
       return true;
     }
     case 'cloud-save-pass': {

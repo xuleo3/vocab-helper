@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="词汇助手 Pro">
-  <link rel="stylesheet" href="css/app.css?v=301">
+  <link rel="stylesheet" href="css/app.css?v=302">
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -57,7 +57,12 @@
     </div>
   </header>
 
-  <main id="app" class="container" tabindex="-1"></main>
+  <main id="app" class="container" tabindex="-1">
+    <div class="card empty-state" style="margin-top:24px">
+      <div style="font-size:18px;font-weight:800;margin-bottom:6px">正在加载词汇助手 Pro…</div>
+      <div class="muted small">首次加载词库约需数秒，完成后支持离线极速秒开</div>
+    </div>
+  </main>
 
   <div id="floatingRoot"></div>
   <div id="modalRoot"></div>
@@ -70,8 +75,8 @@
   <script src="data/oral_data.js"></script>
   <script src="data/scene_data.js"></script>
 
-  <!-- Modern Zero-Build ES Module Application -->
-  <script type="module" src="src/main.js?v=301"></script>
+  <!-- Single-file bundled application for fast mobile loading & offline PWA -->
+  <script defer src="dist/app.bundle.js?v=302"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', () => {

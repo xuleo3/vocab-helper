@@ -25,7 +25,7 @@ export const NEURAL_VOICES = [
   { id: 'en-GB-OliverNeural', label: 'Oliver · 英音男声（温和标准）', accent: 'en-GB', gender: '男' }
 ];
 
-const CLOUD_TTS_API = 'https://vocab-helper-blond.vercel.app/api/tts';
+const DEFAULT_CLOUD_ORIGIN = 'https://vocab-helper-blond.vercel.app';
 const IDB_NAME = 'vocab_pro_audio_v1';
 const IDB_STORE = 'clips';
 const MAX_MEM_LRU = 80;
@@ -33,8 +33,22 @@ const MAX_MEM_LRU = 80;
 // Runtime state
 let localTtsAvailable = false;
 let localCacheStats = { files: 0, bytes: 0 };
+let lanUrls = [];
 let cloudTtsFailed = false;
+let cloudTtsChecked = false;
 let activeEngineLabel = '检测中…';
+
+function getCloudTtsApi() {
+  const custom = (getState().settings && getState().settings.cloudOrigin) || '';
+  const base = (custom.trim() || DEFAULT_CLOUD_ORIGIN).replace(/\/+$/, '');
+  return `${base}/api/tts`;
+}
+
+export function resetCloudProbe() {
+  cloudTtsFailed = false;
+  cloudTtsChecked = false;
+  notifyStatus();
+}
 let genSeq = 0;
 let activeAudio = null;
 let activeAbort = null;
@@ -275,6 +289,8 @@ export function getVoiceStatus() {
   return {
     localTtsAvailable,
     localCacheStats,
+    lanUrls: lanUrls.slice(),
+    cloudTtsAvailable: !cloudTtsFailed,
     engine: eng,
     label
   };
@@ -289,20 +305,37 @@ export async function probeCapabilities() {
   }
   try {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 1600);
+    const t = setTimeout(() => ctrl.abort(), 1200);
     const res = await fetch('/api/health', { signal: ctrl.signal, cache: 'no-store' });
     clearTimeout(t);
     if (res.ok) {
       const j = await res.json();
       localTtsAvailable = !!(j && j.ok && j.tts);
       localCacheStats = { files: j.cacheFiles || 0, bytes: j.cacheBytes || 0 };
+      lanUrls = Array.isArray(j.lanUrls) ? j.lanUrls : [];
       activeEngineLabel = localTtsAvailable ? '🎙️ 微软神经语音 · 本地高清' : '🎙️ 词典原声';
     }
   } catch (e) {
     localTtsAvailable = false;
+    lanUrls = [];
     activeEngineLabel = '🎙️ 神经语音 + 词典原声';
   }
   notifyStatus();
+
+  // Fast background reachability check for cloud /api/tts when not running local server
+  // so mainland China users without VPN fall back to Youdao (0.27s) with zero freeze!
+  if (!localTtsAvailable && !cloudTtsChecked) {
+    cloudTtsChecked = true;
+    fetchWithTimeout(`${getCloudTtsApi()}?text=ok&voice=en-US-AvaNeural`, 1800, null)
+      .then(() => {
+        cloudTtsFailed = false;
+        notifyStatus();
+      })
+      .catch(() => {
+        cloudTtsFailed = true;
+        notifyStatus();
+      });
+  }
   return getVoiceStatus();
 }
 
@@ -348,10 +381,10 @@ async function getNeuralBlob(text, voiceId, signal) {
     }
   }
 
-  // Try Vercel Cloud /api/tts if not on localhost or local failed
+  // Try Cloud /api/tts if not on localhost or local failed
   if (!cloudTtsFailed) {
     try {
-      const url = `${CLOUD_TTS_API}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
       const blob = await fetchWithTimeout(url, 3500, signal);
       idbPut(key, blob);
       return { url: putMemLru(key, blob), source: 'cloud-neural' };
@@ -604,4 +637,80 @@ export function preloadItems(items = [], opts = {}) {
       }
     });
   }
+}
+
+/**
+ * Batch pre-cache a unit's Microsoft Neural TTS audio into IndexedDB
+ * so the user gets 100% Neural TTS offline / without VPN!
+ */
+export async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, signal = null) {
+  const tasks = [];
+  const seenKeys = new Set();
+
+  for (const w of words) {
+    const raw = typeof w === 'string' ? w : (w && (w.headword || w.en));
+    const text = normalizeSpeechText(raw);
+    if (!text) continue;
+    const { voiceId } = resolveVoiceAndAccent(
+      typeof w === 'object' && w ? Object.assign({}, opts, { examType: w.examType, bookId: w.bookId }) : opts
+    );
+    const key = `neural::${voiceId}::${text}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    tasks.push({ key, text, voiceId });
+  }
+
+  const total = tasks.length;
+  let done = 0;
+  let newlyCached = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  if (!total) return { total: 0, newlyCached: 0, skipped: 0, failed: 0, aborted: false, unavailable: false };
+  if (!localTtsAvailable && cloudTtsFailed) {
+    return { total, newlyCached: 0, skipped: 0, failed: total, aborted: false, unavailable: true };
+  }
+
+  const emit = () => {
+    if (onProgress) {
+      try { onProgress({ done, total, newlyCached, skipped, failed }); } catch (e) {}
+    }
+  };
+  emit();
+
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      if (signal && signal.aborted) return;
+      const item = tasks[cursor++];
+      try {
+        const existing = await idbGet(item.key);
+        if (existing) {
+          skipped++;
+        } else {
+          const base = localTtsAvailable ? '/api/tts' : getCloudTtsApi();
+          const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}`;
+          const blob = await fetchWithTimeout(url, localTtsAvailable ? 10000 : 5000, signal);
+          await idbPut(item.key, blob);
+          newlyCached++;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError' && signal && signal.aborted) return;
+        failed++;
+      }
+      done++;
+      emit();
+    }
+  };
+
+  const concurrency = Math.min(3, tasks.length);
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return {
+    total,
+    newlyCached,
+    skipped,
+    failed,
+    aborted: !!(signal && signal.aborted),
+    unavailable: false
+  };
 }

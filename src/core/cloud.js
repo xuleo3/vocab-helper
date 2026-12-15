@@ -9,9 +9,15 @@
 import { getState, exportSyncObject, mergeSyncObject, saveQuiet, onSave } from './store.js';
 import { exportSceneSyncObject, mergeSceneSyncObject, hasSceneProgress, onSceneSave } from './sceneStore.js';
 
-const API = 'https://vocab-helper-blond.vercel.app/api/sync';
+const DEFAULT_CLOUD_ORIGIN = 'https://vocab-helper-blond.vercel.app';
 const LS_PASS = 'vocab_sync_pass';
 const LS_AUTO = 'vocab_cloud_auto';
+
+function getSyncApiUrl() {
+  const custom = (getState().settings && getState().settings.cloudOrigin) || '';
+  const base = (custom.trim() || DEFAULT_CLOUD_ORIGIN).replace(/\/+$/, '');
+  return `${base}/api/sync`;
+}
 
 let lastAutoAt = 0;
 let busy = false;
@@ -42,7 +48,7 @@ async function parseRes(res) {
 async function apiGet(pass) {
   let res;
   try {
-    res = await fetch(`${API}?pass=${encodeURIComponent(pass)}`, { method: 'GET' });
+    res = await fetch(`${getSyncApiUrl()}?pass=${encodeURIComponent(pass)}`, { method: 'GET' });
   } catch (e) {
     throw new Error('无法连接云同步服务器（网络不通）——如在国内网络请开启代理后重试，或使用「导出备份」手动同步');
   }
@@ -52,7 +58,7 @@ async function apiGet(pass) {
 async function apiPost(pass, dataStr, savedAt) {
   let res;
   try {
-    res = await fetch(API, {
+    res = await fetch(getSyncApiUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: pass, data: dataStr, savedAt })

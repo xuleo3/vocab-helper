@@ -40,6 +40,7 @@ export function defaultSettings() {
     freqThreshold: 2,
     autoMaster: true,
     dailyGoal: 30,
+    cloudOrigin: '',              // '' = default https://vocab-helper-blond.vercel.app
     posterTheme: 'indigo',        // 'indigo' | 'emerald' | 'midnight'
     theme: 'light'
   };
