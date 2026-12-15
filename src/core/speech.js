@@ -720,3 +720,76 @@ export async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = 
     unavailable: false
   };
 }
+
+/**
+ * Stream-import an offline Neural Voice Pack (.vpack) into IndexedDB.
+ * Binary format: "VPK1" (4B) + headerLen uint32LE (4B) + UTF-8 JSON header + concatenated MP3 blobs.
+ */
+export async function importVoicePackFile(file, onProgress = null) {
+  if (!file) throw new Error('未选择文件');
+  const db = await openDb();
+  if (!db) throw new Error('当前浏览器不支持 IndexedDB 离线语音存储');
+
+  if (file.size < 16) throw new Error('离线语音包文件损坏或为空');
+  const prefixBuf = await file.slice(0, 8).arrayBuffer();
+  const prefixBytes = new Uint8Array(prefixBuf);
+  const magic = String.fromCharCode(prefixBytes[0], prefixBytes[1], prefixBytes[2], prefixBytes[3]);
+  if (magic !== 'VPK1') throw new Error('不是有效的 .vpack 离线语音包文件');
+
+  const headerLen = new DataView(prefixBuf).getUint32(4, true);
+  if (headerLen <= 0 || headerLen > 20 * 1024 * 1024 || 8 + headerLen > file.size) {
+    throw new Error('语音包文件头格式异常');
+  }
+
+  const headerText = await file.slice(8, 8 + headerLen).text();
+  const header = JSON.parse(headerText);
+  const voice = String(header.voice || 'en-US-AvaNeural');
+  const book = String(header.book || '');
+  const entries = Array.isArray(header.entries) ? header.entries : [];
+  const total = entries.length;
+  if (!total) throw new Error('语音包中没有可导入的音频');
+
+  let offset = 8 + headerLen;
+  let imported = 0;
+  const BATCH = 100;
+
+  for (let i = 0; i < total; i += BATCH) {
+    const chunkEntries = entries.slice(i, i + BATCH);
+    let batchBytes = 0;
+    for (let j = 0; j < chunkEntries.length; j++) {
+      batchBytes += Number(chunkEntries[j][1]) || 0;
+    }
+    if (offset + batchBytes > file.size) {
+      throw new Error('语音包数据不完整，请重新传输后再导入');
+    }
+
+    const sliceBuf = await file.slice(offset, offset + batchBytes).arrayBuffer();
+    offset += batchBytes;
+
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      let innerPos = 0;
+      const now = Date.now();
+      for (let j = 0; j < chunkEntries.length; j++) {
+        const text = String(chunkEntries[j][0] || '');
+        const len = Number(chunkEntries[j][1]) || 0;
+        const sub = sliceBuf.slice(innerPos, innerPos + len);
+        innerPos += len;
+        if (text && len > 0) {
+          const blob = new Blob([sub], { type: 'audio/mpeg' });
+          store.put({ key: `neural::${voice}::${text}`, blob, ts: now });
+          imported++;
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('写入手机离线存储失败'));
+    });
+
+    if (onProgress) {
+      try { onProgress({ done: Math.min(i + chunkEntries.length, total), total, imported }); } catch (e) {}
+    }
+  }
+
+  return { voice, book, total, imported };
+}

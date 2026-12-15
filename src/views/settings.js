@@ -12,7 +12,7 @@ import {
 import { exportSceneSyncObject, mergeSceneSyncObject } from '../core/sceneStore.js';
 import {
   NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache,
-  resetCloudProbe, probeCapabilities
+  resetCloudProbe, probeCapabilities, importVoicePackFile
 } from '../core/speech.js';
 import {
   getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
@@ -107,7 +107,11 @@ export function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
+        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">📦 导入离线语音包 (.vpack)</button>
         <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
+      </div>
+      <div class="muted small" id="vpackImportProg" style="margin-top:6px">
+        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
       </div>
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
@@ -258,6 +262,34 @@ export function handleSettingsAction(action, el, rerender) {
         toast('语音缓存已清理');
         rerender();
       });
+      return true;
+    }
+    case 'import-voice-pack': {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.onchange = () => {
+        const f = input.files && input.files[0];
+        if (!f) return;
+        const progEl = document.getElementById('vpackImportProg');
+        if (progEl) progEl.textContent = `正在解析「${f.name}」…`;
+        toast('正在导入离线语音包…');
+        importVoicePackFile(f, (p) => {
+          const elProg = document.getElementById('vpackImportProg');
+          if (elProg) elProg.textContent = `正在写入手机离线存储：${p.done} / ${p.total} 条…`;
+        }).then((res) => {
+          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
+            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
+            else setSettings({ voiceId: res.voice });
+          }
+          toast(`✅ 已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听！`, 'success', 4500);
+          rerender();
+        }).catch((e) => {
+          const elProg = document.getElementById('vpackImportProg');
+          if (elProg) elProg.textContent = `导入失败：${e.message}`;
+          toast(`导入失败：${e.message}`, 'error', 4200);
+        });
+      };
+      input.click();
       return true;
     }
     case 'copy-lan-url': {

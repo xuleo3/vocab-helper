@@ -2961,6 +2961,79 @@ async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, s
   };
 }
 
+/**
+ * Stream-import an offline Neural Voice Pack (.vpack) into IndexedDB.
+ * Binary format: "VPK1" (4B) + headerLen uint32LE (4B) + UTF-8 JSON header + concatenated MP3 blobs.
+ */
+async function importVoicePackFile(file, onProgress = null) {
+  if (!file) throw new Error('未选择文件');
+  const db = await openDb();
+  if (!db) throw new Error('当前浏览器不支持 IndexedDB 离线语音存储');
+
+  if (file.size < 16) throw new Error('离线语音包文件损坏或为空');
+  const prefixBuf = await file.slice(0, 8).arrayBuffer();
+  const prefixBytes = new Uint8Array(prefixBuf);
+  const magic = String.fromCharCode(prefixBytes[0], prefixBytes[1], prefixBytes[2], prefixBytes[3]);
+  if (magic !== 'VPK1') throw new Error('不是有效的 .vpack 离线语音包文件');
+
+  const headerLen = new DataView(prefixBuf).getUint32(4, true);
+  if (headerLen <= 0 || headerLen > 20 * 1024 * 1024 || 8 + headerLen > file.size) {
+    throw new Error('语音包文件头格式异常');
+  }
+
+  const headerText = await file.slice(8, 8 + headerLen).text();
+  const header = JSON.parse(headerText);
+  const voice = String(header.voice || 'en-US-AvaNeural');
+  const book = String(header.book || '');
+  const entries = Array.isArray(header.entries) ? header.entries : [];
+  const total = entries.length;
+  if (!total) throw new Error('语音包中没有可导入的音频');
+
+  let offset = 8 + headerLen;
+  let imported = 0;
+  const BATCH = 100;
+
+  for (let i = 0; i < total; i += BATCH) {
+    const chunkEntries = entries.slice(i, i + BATCH);
+    let batchBytes = 0;
+    for (let j = 0; j < chunkEntries.length; j++) {
+      batchBytes += Number(chunkEntries[j][1]) || 0;
+    }
+    if (offset + batchBytes > file.size) {
+      throw new Error('语音包数据不完整，请重新传输后再导入');
+    }
+
+    const sliceBuf = await file.slice(offset, offset + batchBytes).arrayBuffer();
+    offset += batchBytes;
+
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      let innerPos = 0;
+      const now = Date.now();
+      for (let j = 0; j < chunkEntries.length; j++) {
+        const text = String(chunkEntries[j][0] || '');
+        const len = Number(chunkEntries[j][1]) || 0;
+        const sub = sliceBuf.slice(innerPos, innerPos + len);
+        innerPos += len;
+        if (text && len > 0) {
+          const blob = new Blob([sub], { type: 'audio/mpeg' });
+          store.put({ key: `neural::${voice}::${text}`, blob, ts: now });
+          imported++;
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('写入手机离线存储失败'));
+    });
+
+    if (onProgress) {
+      try { onProgress({ done: Math.min(i + chunkEntries.length, total), total, imported }); } catch (e) {}
+    }
+  }
+
+  return { voice, book, total, imported };
+}
+
 exports.resetCloudProbe = resetCloudProbe;
 exports.clearClientAudioCache = clearClientAudioCache;
 exports.getClientAudioCacheCount = getClientAudioCacheCount;
@@ -2976,6 +3049,7 @@ exports.speak = speak;
 exports.speakWord = speakWord;
 exports.preloadItems = preloadItems;
 exports.cacheWordsNeuralAudio = cacheWordsNeuralAudio;
+exports.importVoicePackFile = importVoicePackFile;
 exports.NEURAL_VOICES = NEURAL_VOICES;
 
     },
@@ -7277,7 +7351,7 @@ exports.downloadCheckinByIdx = downloadCheckinByIdx;
 // ============================================================
 const { getState, setSettings, exportFullBackup, importFullBackup, resetAll } = __req("src/core/store.js");
 const { exportSceneSyncObject, mergeSceneSyncObject } = __req("src/core/sceneStore.js");
-const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities } = __req("src/core/speech.js");
+const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities, importVoicePackFile } = __req("src/core/speech.js");
 const { getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync } = __req("src/core/cloud.js");
 const { esc, downloadBlob, formatBytes } = __req("src/core/utils.js");
 const { confirmBox, toast } = __req("src/ui/components.js");
@@ -7368,7 +7442,11 @@ function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
+        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">📦 导入离线语音包 (.vpack)</button>
         <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
+      </div>
+      <div class="muted small" id="vpackImportProg" style="margin-top:6px">
+        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
       </div>
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
@@ -7517,6 +7595,34 @@ function handleSettingsAction(action, el, rerender) {
         toast('语音缓存已清理');
         rerender();
       });
+      return true;
+    }
+    case 'import-voice-pack': {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.onchange = () => {
+        const f = input.files && input.files[0];
+        if (!f) return;
+        const progEl = document.getElementById('vpackImportProg');
+        if (progEl) progEl.textContent = `正在解析「${f.name}」…`;
+        toast('正在导入离线语音包…');
+        importVoicePackFile(f, (p) => {
+          const elProg = document.getElementById('vpackImportProg');
+          if (elProg) elProg.textContent = `正在写入手机离线存储：${p.done} / ${p.total} 条…`;
+        }).then((res) => {
+          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
+            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
+            else setSettings({ voiceId: res.voice });
+          }
+          toast(`✅ 已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听！`, 'success', 4500);
+          rerender();
+        }).catch((e) => {
+          const elProg = document.getElementById('vpackImportProg');
+          if (elProg) elProg.textContent = `导入失败：${e.message}`;
+          toast(`导入失败：${e.message}`, 'error', 4200);
+        });
+      };
+      input.click();
       return true;
     }
     case 'copy-lan-url': {
