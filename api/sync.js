@@ -1,9 +1,7 @@
 // ============================================================
-// Vercel Serverless Function（CommonJS 写法，兼容性最稳）
-// 词汇助手云同步：数据存 Vercel Blob（私有）。
-// 同一个“同步口令”=> 同一个私有文件，不同口令互不可见
-// （用口令的 SHA-256 当文件名，相当于访问令牌）。
-// 需要环境变量 BLOB_READ_WRITE_TOKEN（Vercel 后台把 Blob Store 连到项目后自动注入）。
+// Vercel Serverless Function (CommonJS)
+// Cloud Sync backed by Vercel Blob (Private store)
+// 100% compatible with existing passphrase hash & v2/v3 payloads
 // ============================================================
 const { createHash } = require('node:crypto');
 const { put, head } = require('@vercel/blob');
@@ -34,7 +32,6 @@ async function readBody(req) {
 }
 
 module.exports = async function handler(req, res) {
-  // CORS 预检
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     Object.keys(CORS).forEach(function (k) { res.setHeader(k, CORS[k]); });
@@ -44,12 +41,11 @@ module.exports = async function handler(req, res) {
 
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (!token) {
-    return send(res, 500, { ok: false, error: '服务器缺少 BLOB_READ_WRITE_TOKEN：请在 Vercel 后台把 Blob Store 连接到项目后再试' });
+    return send(res, 500, { ok: false, error: '服务器缺少 BLOB_READ_WRITE_TOKEN：请在 Vercel 后台连接 Blob Store 后重试' });
   }
 
   const url = new URL(req.url, 'https://vocab-helper-blond.vercel.app');
 
-  // GET /api/sync?pass=口令 -> 读取该口令对应的云端进度
   if (req.method === 'GET') {
     const pass = (url.searchParams.get('pass') || '').trim();
     if (!pass) return send(res, 400, { ok: false, error: '缺少同步口令' });
@@ -66,7 +62,6 @@ module.exports = async function handler(req, res) {
     return send(res, 200, { ok: true, data: payload.data, savedAt: Number(payload.savedAt) || 0 });
   }
 
-  // POST /api/sync  body:{password, data, savedAt} -> 覆盖写入该口令的进度
   if (req.method === 'POST') {
     let body = null;
     try { body = JSON.parse((await readBody(req)) || '{}'); } catch (e) {

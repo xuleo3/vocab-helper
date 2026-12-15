@@ -1,56 +1,83 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>词汇助手 · 六级/雅思背单词</title>
-<meta name="theme-color" content="#4f46e5">
-<meta name="description" content="六级词汇闪过 / 雅思词汇真经 / 王陆听力语料库：看词打意、听音写意、错题本">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/icon-180.png">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="词汇助手">
-<link rel="stylesheet" href="css/style.css?v=68">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>词汇助手 Pro · 神经网络高清语音 &amp; 智能词库</title>
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="description" content="六级/雅思/高考/四级/王陆听力/船用英语/日常口语/生活场景看图 · 微软神经网络标准美音/英音、智能语义判分、艾宾浩斯遗忘复习与多设备智能合并云同步">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="词汇助手 Pro">
+  <link rel="stylesheet" href="css/app.css?v=301">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><span class="brand-mark">V</span><span>词汇助手</span><span class="brand-sub">六级 · 雅思</span></div>
-  <nav class="tabs" id="navTabs">
-    <button class="tab" data-view="dashboard"><span class="tab-icon">⌂</span><span>首页</span></button>
-    <button class="tab" data-view="books"><span class="tab-icon">▤</span><span>词库</span></button>
-    <button class="tab" data-view="study"><span class="tab-icon">◫</span><span>学习</span></button>
-    <button class="tab" data-view="test"><span class="tab-icon">✓</span><span>测试</span></button>
-    <button class="tab" data-view="checkin"><span class="tab-icon">▣</span><span>打卡</span></button>
-    <button class="tab" data-view="scene"><span class="tab-icon">▧</span><span>看图</span></button>
-    <button class="tab" data-view="errors"><span class="tab-icon">↺</span><span>错题</span></button>
-    <button class="tab" data-view="settings"><span class="tab-icon">⚙</span><span>设置</span></button>
-  </nav>
-  <div class="topbar-right"><button id="themeToggle" class="icon-btn" title="切换主题">🌙</button></div>
-</header>
-<main id="app" class="container"></main>
-<div id="modalRoot"></div>
-<div id="toastRoot"></div>
-<script src="js/data.js?v=68"></script>
-<script src="js/wanglu_data.js?v=68"></script>
-<script src="js/ship_data.js?v=68"></script>
-<script src="js/oral_data.js?v=68"></script>
-<script src="js/store.js?v=68"></script>
-<script src="js/cloud.js?v=68"></script>
-<script src="js/speech.js?v=68"></script>
-<script src="js/importer.js?v=68"></script>
-<script src="js/ui.js?v=68"></script>
-<script src="js/scene_data.js?v=68"></script>
-<script src="js/scene.js?v=68"></script>
-<script src="js/views.js?v=68"></script>
-<script src="js/app.js?v=68"></script>
-<script>
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', function () {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
-  });
-}
-</script>
+  <header class="topbar" id="topbar">
+    <a class="brand" href="#/dashboard" aria-label="词汇助手 Pro 首页">
+      <span class="brand-mark">V</span>
+      <span class="brand-text">
+        <strong>词汇助手</strong>
+        <span class="brand-badge">PRO</span>
+      </span>
+    </a>
+
+    <nav class="tabs" id="navTabs" aria-label="主导航">
+      <a class="tab" href="#/dashboard" data-route="dashboard">
+        <span class="tab-icon" aria-hidden="true">⌂</span><span>首页</span>
+      </a>
+      <a class="tab" href="#/books" data-route="books">
+        <span class="tab-icon" aria-hidden="true">▤</span><span>词库</span>
+      </a>
+      <a class="tab" href="#/study" data-route="study">
+        <span class="tab-icon" aria-hidden="true">◫</span><span>学习</span>
+      </a>
+      <a class="tab" href="#/test" data-route="test">
+        <span class="tab-icon" aria-hidden="true">✓</span><span>测试</span>
+      </a>
+      <a class="tab" href="#/errors" data-route="errors">
+        <span class="tab-icon" aria-hidden="true">↺</span><span>错题</span>
+      </a>
+      <a class="tab" href="#/scene" data-route="scene">
+        <span class="tab-icon" aria-hidden="true">▧</span><span>看图</span>
+      </a>
+      <a class="tab" href="#/checkin" data-route="checkin">
+        <span class="tab-icon" aria-hidden="true">▣</span><span>打卡</span>
+      </a>
+      <a class="tab" href="#/settings" data-route="settings">
+        <span class="tab-icon" aria-hidden="true">⚙</span><span>设置</span>
+      </a>
+    </nav>
+
+    <div class="topbar-right">
+      <span class="voice-pill" id="voiceStatusPill" title="当前语音引擎状态">🎙️ 检测语音…</span>
+      <button id="themeToggle" class="icon-btn" type="button" title="切换深浅色主题" aria-label="切换主题">🌙</button>
+    </div>
+  </header>
+
+  <main id="app" class="container" tabindex="-1"></main>
+
+  <div id="floatingRoot"></div>
+  <div id="modalRoot"></div>
+  <div id="toastRoot" aria-live="polite"></div>
+
+  <!-- Untouched original built-in vocabulary datasets -->
+  <script src="data/data.js"></script>
+  <script src="data/wanglu_data.js"></script>
+  <script src="data/ship_data.js"></script>
+  <script src="data/oral_data.js"></script>
+  <script src="data/scene_data.js"></script>
+
+  <!-- Modern Zero-Build ES Module Application -->
+  <script type="module" src="src/main.js?v=301"></script>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch(() => {});
+      });
+    }
+  </script>
 </body>
 </html>

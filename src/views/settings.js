@@ -1,0 +1,313 @@
+// ============================================================
+// Settings View:
+// - Studio Voice Center (Neural US/UK voice picker + live audition + cache stats)
+// - Smart Grading & Ebbinghaus SRS Goal
+// - Theme & Cloud Sync (Smart Merge across Main + Scene)
+// - Full JSON Backup / Restore (v3 + backward-compatible v68)
+// ============================================================
+
+import {
+  getState, setSettings, exportFullBackup, importFullBackup, resetAll
+} from '../core/store.js';
+import { exportSceneSyncObject, mergeSceneSyncObject } from '../core/sceneStore.js';
+import {
+  NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache
+} from '../core/speech.js';
+import {
+  getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
+} from '../core/cloud.js';
+import { esc, downloadBlob, formatBytes } from '../core/utils.js';
+import { confirmBox, toast } from '../ui/components.js';
+
+export function renderSettings() {
+  const st = getState();
+  const s = st.settings;
+  const vStatus = getVoiceStatus();
+  const usVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-US');
+  const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
+  const pass = getSyncPass();
+
+  return `
+    <div class="page-head">
+      <h1>⚙️ 设置中心</h1>
+      <p class="muted">配置微软神经网络高清语音、判分规则、艾宾浩斯每日目标、云同步与本地备份。</p>
+    </div>
+
+    <div class="section-title"><h2>🎙️ 高清语音中心（Studio Voice）</h2></div>
+    <div class="card form-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <div>
+          <span class="tag ${vStatus.localTtsAvailable ? 'tag-green' : 'tag-blue'}">${esc(vStatus.label)}</span>
+          <div class="muted small" style="margin-top:4px">
+            ${vStatus.localTtsAvailable
+              ? `本地 Python 微软神经网络引擎已连接，已磁盘缓存 ${vStatus.localCacheStats.files} 条音频（${formatBytes(vStatus.localCacheStats.bytes)}），二次播放 0ms 且断网可用。`
+              : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。'}
+          </div>
+        </div>
+        <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">▶ 试听当前标准音色</button>
+      </div>
+
+      <div class="form-group">
+        <label>语音引擎策略</label>
+        <select class="input" id="setVoiceEngine">
+          <option value="auto" ${s.voiceEngine === 'auto' ? 'selected' : ''}>智能优先（推荐）：微软神经语音 → 词典真人原声 → 浏览器神经语音</option>
+          <option value="dict" ${s.voiceEngine === 'dict' ? 'selected' : ''}>单词优先词典原声 + 长句/口语用微软神经语音</option>
+          <option value="browser" ${s.voiceEngine === 'browser' ? 'selected' : ''}>仅使用本机浏览器优选语音（完全离线，自动屏蔽机械音）</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>全局口音策略</label>
+        <select class="input" id="setAccent">
+          <option value="en-US" ${s.accent === 'en-US' ? 'selected' : ''}>全部词库默认标准美音 en-US（当前默认）</option>
+          <option value="en-GB" ${s.accent === 'en-GB' ? 'selected' : ''}>全部词库默认标准英音 en-GB</option>
+          <option value="auto-exam" ${s.accent === 'auto-exam' ? 'selected' : ''}>按考试自动切换（雅思/王陆用英音，其余用美音）</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>美音主播（en-US 神经网络真人级）</label>
+        <div class="voice-grid">
+          ${usVoices.map((v) => `
+            <div class="voice-option ${s.voiceId === v.id ? 'selected' : ''}" data-action="pick-voice" data-accent="en-US" data-voice="${esc(v.id)}">
+              <div>
+                <div class="voice-option-name">${esc(v.label.split(' · ')[0])} · ${v.gender}声</div>
+                <div class="voice-option-meta">${esc(v.label.split(' · ')[1] || '')}</div>
+              </div>
+              <button class="btn btn-xs btn-soft" type="button" data-action="audition-voice" data-voice="${esc(v.id)}" data-accent="en-US">试听</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>英音主播（en-GB，用于英音模式或王陆英美交替）</label>
+        <div class="voice-grid">
+          ${ukVoices.map((v) => `
+            <div class="voice-option ${s.ukVoiceId === v.id ? 'selected' : ''}" data-action="pick-voice" data-accent="en-GB" data-voice="${esc(v.id)}">
+              <div>
+                <div class="voice-option-name">${esc(v.label.split(' · ')[0])} · ${v.gender}声</div>
+                <div class="voice-option-meta">${esc(v.label.split(' · ')[1] || '')}</div>
+              </div>
+              <button class="btn btn-xs btn-soft" type="button" data-action="audition-voice" data-voice="${esc(v.id)}" data-accent="en-GB">试听</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>全局朗读语速：<b id="rateVal">${s.ttsRate}</b>x（变速不变调）</label>
+        <input type="range" id="setTtsRate" min="0.6" max="1.5" step="0.05" value="${s.ttsRate}" style="width:100%;accent-color:var(--primary)">
+      </div>
+
+      <div class="form-group">
+        <label class="check"><input type="checkbox" id="setAutoSpeak" ${s.autoSpeak ? 'checked' : ''}> 自动朗读（测试出题、卡片翻面与切换时自动发音）</label>
+      </div>
+
+      <div class="btn-row">
+        <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
+        <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
+      </div>
+    </div>
+
+    <div class="section-title"><h2>🧠 判分与学习目标</h2></div>
+    <div class="card form-card">
+      <div class="form-group">
+        <label>多义词判定模式</label>
+        <select class="input" id="setPolysemy">
+          <option value="lenient" ${s.polysemy === 'lenient' ? 'selected' : ''}>宽松（推荐）：答出任意一个核心意思或近义词即判对</option>
+          <option value="strict" ${s.polysemy === 'strict' ? 'selected' : ''}>严格：需答出全部义项才判对</option>
+        </select>
+        <p class="muted small" style="margin:6px 0 0">新版语义引擎已内置 110+ 同义词群、括号释义提取（如「货运代理（货代）」答「货代」判对）、OCR 词性前缀清洗与反义词防误判。</p>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="form-group">
+          <label>经常错词收录阈值</label>
+          <select class="input" id="setFreqThreshold">
+            ${[2, 3, 4, 5].map((n) => `<option value="${n}" ${s.freqThreshold === n ? 'selected' : ''}>累计答错 ${n} 次</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>每日学习/测试目标</label>
+          <select class="input" id="setDailyGoal">
+            ${[15, 20, 30, 50, 80, 100].map((n) => `<option value="${n}" ${s.dailyGoal === n ? 'selected' : ''}>每天 ${n} 词</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="check"><input type="checkbox" id="setAutoMaster" ${s.autoMaster ? 'checked' : ''}> 测试答对的单词自动标记为「已掌握」并推进记忆曲线</label>
+      </div>
+    </div>
+
+    <div class="section-title"><h2>☁️ 多设备智能云同步（手机 ↔ 电脑）</h2></div>
+    <div class="card form-card">
+      <p class="muted small" style="margin-top:0">
+        沿用现有 Vercel Blob 云端存储与同步口令，<b>升级为字段级智能合并</b>：手机背六级、电脑背王陆/看图，同步时自动取并集合并，绝不互相覆盖！且已同步「生活场景看图」进度。
+      </p>
+      <div class="form-group">
+        <label>同步口令（仅保存在本机浏览器）</label>
+        <div class="btn-row tight">
+          <input class="input" style="flex:1" id="clPass" type="password" value="${esc(pass)}" placeholder="输入同步口令（至少 4 位）">
+          <button class="btn btn-primary" type="button" data-action="cloud-save-pass">保存口令</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="check"><input type="checkbox" id="clAuto" ${getAutoSync() ? 'checked' : ''}> 开启自动同步（打开页面 &amp; 学习变更时自动智能合并）</label>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-primary" type="button" data-action="cloud-sync-now">🔄 智能双向合并同步</button>
+        <button class="btn" type="button" data-action="cloud-push">⬆️ 强制上传本机</button>
+        <button class="btn" type="button" data-action="cloud-pull">⬇️ 下载并合并到本机</button>
+      </div>
+      <p class="muted small" id="cloudStatus" style="margin-top:10px">
+        ${pass ? '同步口令已就绪 ✓' : '未设置同步口令。'}
+      </p>
+    </div>
+
+    <div class="section-title"><h2>🎨 外观与数据备份</h2></div>
+    <div class="card form-card">
+      <div class="btn-row tight" style="margin-bottom:14px">
+        <button class="btn" type="button" data-action="toggle-theme">${s.theme === 'dark' ? '☀️ 切换浅色模式' : '🌙 切换深色模式'}</button>
+        <button class="btn" type="button" data-action="export-data">⬇️ 导出全量备份（含看图）</button>
+        <button class="btn" type="button" data-action="import-data">⬆️ 导入备份（兼容旧版 v68）</button>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:12px">
+        <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">🗑 清空全部学习进度</button>
+      </div>
+    </div>
+  `;
+}
+
+export function afterSettingsRender(rerender) {
+  const bind = (id, evt, fn) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener(evt, () => fn(el));
+  };
+
+  bind('setVoiceEngine', 'change', (el) => { setSettings({ voiceEngine: el.value }); toast('已更新语音引擎策略', 'success'); rerender(); });
+  bind('setAccent', 'change', (el) => { setSettings({ accent: el.value }); toast('已更新默认口音', 'success'); });
+  bind('setTtsRate', 'input', (el) => {
+    const val = parseFloat(el.value);
+    setSettings({ ttsRate: val });
+    const rv = document.getElementById('rateVal');
+    if (rv) rv.textContent = String(val);
+  });
+  bind('setAutoSpeak', 'change', (el) => { setSettings({ autoSpeak: el.checked }); toast('已保存'); });
+  bind('setPolysemy', 'change', (el) => { setSettings({ polysemy: el.value }); toast('已保存'); });
+  bind('setFreqThreshold', 'change', (el) => { setSettings({ freqThreshold: parseInt(el.value, 10) }); toast('已保存'); });
+  bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
+  bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
+  bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步 ☁️' : '已关闭自动同步'); });
+
+  getClientAudioCacheCount().then((cnt) => {
+    const info = document.getElementById('audioCacheInfo');
+    if (info) info.textContent = `浏览器已离线缓存 ${cnt} 条高清语音片段`;
+  });
+}
+
+export function handleSettingsAction(action, el, rerender) {
+  switch (action) {
+    case 'pick-voice': {
+      const voiceId = el.dataset.voice;
+      const accent = el.dataset.accent;
+      if (accent === 'en-GB') setSettings({ ukVoiceId: voiceId });
+      else setSettings({ voiceId });
+      toast('已切换默认主播音色 ✓', 'success');
+      rerender();
+      return true;
+    }
+    case 'audition-voice': {
+      const voiceId = el.dataset.voice;
+      const accent = el.dataset.accent;
+      const sample = accent === 'en-GB'
+        ? 'Brilliant! Clear British pronunciation makes listening effortless.'
+        : 'Welcome! Clear American pronunciation helps you remember every word naturally.';
+      speak(sample, { voiceId, accent });
+      return true;
+    }
+    case 'test-current-voice': {
+      speak('Vocabulary mastery starts with clear, natural pronunciation. Abandon, phenomenon, freight forwarder.');
+      return true;
+    }
+    case 'clear-audio-cache': {
+      clearClientAudioCache().then(() => {
+        toast('语音缓存已清理');
+        rerender();
+      });
+      return true;
+    }
+    case 'cloud-save-pass': {
+      const v = (document.getElementById('clPass')?.value || '').trim();
+      if (v.length < 4) { toast('同步口令至少需要 4 位', 'error'); return true; }
+      setSyncPass(v);
+      toast('同步口令已保存 ✓', 'success');
+      rerender();
+      return true;
+    }
+    case 'cloud-sync-now': {
+      toast('正在智能合并同步…');
+      cloudSync().then((res) => {
+        if (res === 'pulled') toast('已合并云端最新进度 ☁️', 'success');
+        else if (res === 'merged-pushed') toast('已双向合并并上传到云端 ☁️', 'success');
+        else if (res === 'pushed') toast('已上传进度到云端 ☁️', 'success');
+        else if (res === 'noop') toast('云端暂无进度：请先在有进度的设备上点击上传', 'error');
+        else toast('双端进度已是最新 ✓', 'success');
+        rerender();
+      }).catch((e) => toast(`同步失败：${e.message}`, 'error', 4200));
+      return true;
+    }
+    case 'cloud-push': {
+      toast('正在上传进度…');
+      cloudPush().then((t) => toast(`已上传到云端 ☁️ ${new Date(t).toLocaleTimeString()}`, 'success'))
+        .catch((e) => toast(`上传失败：${e.message}`, 'error', 4200));
+      return true;
+    }
+    case 'cloud-pull': {
+      toast('正在下载并合并…');
+      cloudPull().then((res) => {
+        if (res === 'merged') { toast('已下载并智能合并云端进度 ☁️', 'success'); rerender(); }
+        else toast('云端还没有数据，可先上传本机进度');
+      }).catch((e) => toast(`下载失败：${e.message}`, 'error', 4200));
+      return true;
+    }
+    case 'export-data': {
+      const json = exportFullBackup(exportSceneSyncObject());
+      const blob = new Blob([json], { type: 'application/json' });
+      downloadBlob(blob, `vocab-pro-backup-${new Date().toISOString().slice(0, 10)}.json`);
+      toast('全量备份已导出（包含主词库 + 生活场景）⬇️', 'success');
+      return true;
+    }
+    case 'import-data': {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json';
+      input.onchange = () => {
+        const f = input.files && input.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const { scene } = importFullBackup(String(reader.result || ''));
+            if (scene) mergeSceneSyncObject(scene);
+            toast('备份导入成功 ✓', 'success');
+            rerender();
+          } catch (e) {
+            toast(`导入失败：${e.message}`, 'error');
+          }
+        };
+        reader.readAsText(f, 'utf-8');
+      };
+      input.click();
+      return true;
+    }
+    case 'reset-data': {
+      confirmBox('清空全部学习进度', '将清除所有掌握记录、错题本、艾宾浩斯曲线与导入词库（内置词库会保留）。确定吗？', () => {
+        resetAll();
+        toast('已重置全部数据');
+        rerender();
+      }, { yesText: '确认清空' });
+      return true;
+    }
+  }
+  return false;
+}

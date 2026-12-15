@@ -1,0 +1,541 @@
+// ============================================================
+// Vocab Helper Pro v3.0 — Main Application Shell & Hash Router
+// ============================================================
+
+import {
+  initStore, getState, getWord, getBook, setSettings, setTheme,
+  markMastered, toggleFrequent, toggleImportant, getFrequentWords, getImportantWords
+} from './core/store.js';
+import { initSceneStore } from './core/sceneStore.js';
+import {
+  probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord
+} from './core/speech.js';
+import { initAutoSync } from './core/cloud.js';
+import { isTypingTarget } from './core/utils.js';
+import { closeModal, toast } from './ui/components.js';
+
+import { renderDashboard } from './views/dashboard.js';
+import { renderBooks, openImportModal, confirmDeleteBook } from './views/books.js';
+import {
+  renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer,
+  startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer,
+  toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage,
+  checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark,
+  setCardPracticeDir, checkCardPractice, speakCurrentCard,
+  openWordModal, openEditWordModal
+} from './views/study.js';
+import {
+  renderTest, afterTestRender, getActiveQuiz, buildQuiz,
+  startConfiguredTest, submitQuizAnswer, acceptQuizAnswer,
+  moveQuizQuestion, finishQuiz, retestQuizWrong,
+  launchErrorBookQuiz, launchErrorBookUnitQuiz, launchSrsDueQuiz
+} from './views/test.js';
+import {
+  renderErrors, openErrorBookModal, openFrequentModal, openImportantModal,
+  handleClearErrorBook, handleRemoveErrorWord, handleRemoveFrequent, handleRemoveImportant
+} from './views/errors.js';
+import {
+  renderScene, afterSceneRender, handleSceneAction, handleSceneEnterKey
+} from './views/scene.js';
+import {
+  renderCheckin, openCheckinModal, downloadCheckinByIdx
+} from './views/checkin.js';
+import {
+  renderSettings, afterSettingsRender, handleSettingsAction
+} from './views/settings.js';
+
+let currentRoute = { view: 'dashboard', params: {} };
+
+// ---------- URL Hash Router ----------
+function parseHash() {
+  const raw = (location.hash || '#/dashboard').replace(/^#\/?/, '');
+  const [pathPart, qsPart] = raw.split('?');
+  const segs = (pathPart || 'dashboard').split('/').filter(Boolean);
+  const view = segs[0] || 'dashboard';
+  const params = {};
+  if (segs[1]) params.book = decodeURIComponent(segs[1]);
+  if (qsPart) {
+    const usp = new URLSearchParams(qsPart);
+    for (const [k, v] of usp.entries()) params[k] = v;
+  }
+  return { view, params };
+}
+
+function buildHash(view, params = {}) {
+  let path = `#/${view}`;
+  const rest = Object.assign({}, params);
+  if (view === 'study' && rest.book) {
+    path += `/${encodeURIComponent(rest.book)}`;
+    delete rest.book;
+  }
+  const usp = new URLSearchParams();
+  Object.keys(rest).forEach((k) => {
+    if (rest[k] !== undefined && rest[k] !== null && rest[k] !== '') usp.set(k, String(rest[k]));
+  });
+  const qs = usp.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+function scrollToTopInstant() {
+  try { window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); }
+  catch (e) { window.scrollTo(0, 0); }
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+}
+
+export function navigate(view, params = {}) {
+  if (view !== 'study') stopContinuousPlayer();
+  const targetHash = buildHash(view, params);
+  if (location.hash === targetHash) {
+    currentRoute = { view, params };
+    render();
+  } else {
+    location.hash = targetHash;
+  }
+  scrollToTopInstant();
+}
+
+function render() {
+  const app = document.getElementById('app');
+  if (!app) return;
+
+  let html = '';
+  switch (currentRoute.view) {
+    case 'books': html = renderBooks(); break;
+    case 'study': html = renderStudy(currentRoute.params); break;
+    case 'test': html = renderTest(currentRoute.params); break;
+    case 'errors': html = renderErrors(); break;
+    case 'scene': html = renderScene(); break;
+    case 'checkin': html = renderCheckin(); break;
+    case 'settings': html = renderSettings(); break;
+    default:
+      currentRoute.view = 'dashboard';
+      html = renderDashboard();
+  }
+
+  app.innerHTML = html;
+  syncNavHighlight();
+  afterRender();
+}
+
+function syncNavHighlight() {
+  document.querySelectorAll('#navTabs .tab').forEach((tab) => {
+    tab.classList.toggle('active', tab.dataset.route === currentRoute.view);
+  });
+  const themeBtn = document.getElementById('themeToggle');
+  if (themeBtn) {
+    const dark = getState().settings.theme === 'dark';
+    themeBtn.textContent = dark ? '☀️' : '🌙';
+  }
+}
+
+function afterRender() {
+  switch (currentRoute.view) {
+    case 'study': afterStudyRender(render); break;
+    case 'test': afterTestRender(currentRoute.params); break;
+    case 'scene': afterSceneRender(render); break;
+    case 'settings': afterSettingsRender(render); break;
+  }
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+  syncNavHighlight();
+}
+
+function toggleTheme() {
+  const next = getState().settings.theme === 'dark' ? 'light' : 'dark';
+  setTheme(next);
+  applyTheme(next);
+  if (currentRoute.view === 'settings') render();
+}
+
+// ---------- Centralized Action Dispatch ----------
+function dispatchAction(action, el) {
+  // Check settings actions first
+  if (handleSettingsAction(action, el, render)) return;
+
+  switch (action) {
+    case 'nav': {
+      const to = el.dataset.to || 'dashboard';
+      const [v, sub] = to.split('/');
+      navigate(v, sub ? { book: sub } : {});
+      break;
+    }
+    case 'modal-close':
+      closeModal(); break;
+    case 'toggle-theme':
+      toggleTheme(); break;
+
+    // Speech
+    case 'speak': {
+      const w = getWord(el.dataset.wid);
+      if (w) speakWord(w);
+      break;
+    }
+    case 'speak-text':
+      if (el.dataset.text) speak(el.dataset.text);
+      break;
+    case 'speak-current': {
+      const q = getActiveQuiz();
+      if (q && q.words[q.idx]) speakWord(q.words[q.idx]);
+      break;
+    }
+
+    // Books & Import
+    case 'open-import':
+      openImportModal(() => navigate('books')); break;
+    case 'delete-book':
+      confirmDeleteBook(el.dataset.book, render); break;
+
+    // Study navigation & modes
+    case 'study-book':
+      resetStudyCard();
+      navigate('study', { book: el.dataset.book });
+      break;
+    case 'browse-book':
+      resetStudyCard();
+      navigate('study', { book: el.dataset.book, mode: 'browse' });
+      break;
+    case 'study-mode':
+      resetStudyCard();
+      navigate('study', { book: el.dataset.book, unit: el.dataset.unit || '', mode: el.dataset.mode || 'browse' });
+      break;
+    case 'study-unit':
+      resetStudyCard();
+      navigate('study', { book: el.dataset.book, unit: el.dataset.unit || '', mode: currentRoute.params.mode || 'browse' });
+      break;
+    case 'study-page':
+      setBrowsePage(el.dataset.page);
+      render();
+      window.scrollTo(0, 120);
+      break;
+    case 'set-list-mode':
+      setSettings({ studyListMode: el.dataset.lmode || 'browse' });
+      render();
+      break;
+    case 'typing-check':
+      checkDictationRow(el.dataset.wid);
+      break;
+
+    // Flashcards
+    case 'card-flip': cardFlip(render); break;
+    case 'card-prev': cardMove(-1, render); break;
+    case 'card-next': cardMove(1, render); break;
+    case 'card-know': cardMark(true, render); break;
+    case 'card-unknown': cardMark(false, render); break;
+    case 'card-pdir': setCardPracticeDir(el.dataset.dir, render); break;
+    case 'card-practice-check': checkCardPractice(); break;
+
+    // Wanglu & Oral Continuous Studio Player
+    case 'studio-play': startContinuousPlayer(el.dataset.studio || 'wanglu'); break;
+    case 'studio-pause': pauseContinuousPlayer(); break;
+    case 'studio-stop': stopContinuousPlayer(); break;
+    case 'studio-toggle': toggleContinuousPlayer(); break;
+    case 'studio-prev': stepContinuousPlayer(-1); break;
+    case 'studio-next': stepContinuousPlayer(1); break;
+    case 'wanglu-play-green': startContinuousPlayer('wanglu', { greenOnly: true }); break;
+    case 'wanglu-green': toggleWangluGreenInPlace(el.dataset.wid); break;
+    case 'wanglu-green-clear': clearUnitWangluGreen(render); break;
+
+    // Word detail, editing & inline toggles
+    case 'word-detail':
+      openWordModal(el.dataset.wid, render); break;
+    case 'edit-word':
+      openEditWordModal(el.dataset.wid, render); break;
+    case 'toggle-mastered-inline': {
+      const wid = el.dataset.wid;
+      const next = !getState().mastered[wid];
+      markMastered(wid, next);
+      toast(next ? '已标记掌握 ✓' : '已取消掌握');
+      render();
+      break;
+    }
+    case 'modal-toggle-mastered': {
+      const wid = el.dataset.wid;
+      const next = !getState().mastered[wid];
+      markMastered(wid, next);
+      toast(next ? '已标记掌握 ✓' : '已取消掌握');
+      openWordModal(wid, render);
+      render();
+      break;
+    }
+    case 'modal-toggle-frequent': {
+      const wid = el.dataset.wid;
+      const next = !getState().frequent.words[wid];
+      toggleFrequent(wid, next);
+      toast(next ? '已加入经常错词本 🔥' : '已移出经常错词本');
+      openWordModal(wid, render);
+      render();
+      break;
+    }
+    case 'modal-toggle-important': {
+      const wid = el.dataset.wid;
+      const on = toggleImportant(wid);
+      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      openWordModal(wid, render);
+      render();
+      break;
+    }
+    case 'toggle-important': {
+      const wid = el.dataset.wid;
+      const on = toggleImportant(wid);
+      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      if (el.textContent.includes('重要')) {
+        el.textContent = on ? '★ 已在重要单词本' : '☆ 加入重要单词本';
+      } else {
+        el.textContent = on ? '★' : '☆';
+      }
+      el.classList.toggle('on', on);
+      break;
+    }
+
+    // Test triggers & quiz actions
+    case 'start-srs-review':
+      launchSrsDueQuiz(navigate); break;
+    case 'test-book':
+      navigate('test', { preset: 'book', book: el.dataset.book }); break;
+    case 'test-book-unit':
+      navigate('test', { preset: 'book', book: el.dataset.book, unit: el.dataset.unit || '' }); break;
+    case 'test-preset':
+      navigate('test', { preset: el.dataset.preset }); break;
+    case 'start-test':
+      startConfiguredTest(el.dataset.preset, navigate); break;
+    case 'submit-answer':
+      submitQuizAnswer(render); break;
+    case 'accept-answer':
+      acceptQuizAnswer(render); break;
+    case 'prev-question':
+      moveQuizQuestion(-1, render); break;
+    case 'next-question':
+      moveQuizQuestion(1, render); break;
+    case 'finish-test':
+      finishQuiz(navigate); break;
+    case 'retest-wrong':
+      retestQuizWrong(navigate); break;
+
+    // Error Books
+    case 'test-errorbook':
+      launchErrorBookQuiz(el.dataset.eb, navigate); break;
+    case 'view-errorbook':
+      openErrorBookModal(el.dataset.eb); break;
+    case 'view-eb-unit':
+    case 'filter-eb-unit':
+      openErrorBookModal(el.dataset.eb, el.dataset.unit || ''); break;
+    case 'retest-eb-unit':
+      closeModal();
+      launchErrorBookUnitQuiz(el.dataset.eb, el.dataset.unit || '', navigate);
+      break;
+    case 'goto-study-unit':
+      closeModal();
+      resetStudyCard();
+      navigate('study', { book: el.dataset.book, unit: el.dataset.unit || '', mode: 'browse' });
+      break;
+    case 'clear-errorbook':
+      handleClearErrorBook(el.dataset.eb, render); break;
+    case 'remove-error-word':
+      handleRemoveErrorWord(el.dataset.eb, el.dataset.wid, render); break;
+    case 'test-frequent':
+      buildQuiz(getFrequentWords(), { preset: 'frequent', shuffle: true, count: 'all', showPhonetic: true, scopeLabel: '经常错词本' }, navigate); break;
+    case 'view-frequent':
+      openFrequentModal(); break;
+    case 'remove-frequent':
+      handleRemoveFrequent(el.dataset.wid, render); break;
+    case 'test-important':
+      buildQuiz(getImportantWords(), { preset: 'important', shuffle: true, count: 'all', showPhonetic: true, scopeLabel: '重要单词本' }, navigate); break;
+    case 'view-important':
+      openImportantModal(); break;
+    case 'remove-important':
+      handleRemoveImportant(el.dataset.wid, render); break;
+
+    // Check-in Posters
+    case 'poster-theme':
+      setSettings({ posterTheme: el.dataset.theme });
+      render();
+      break;
+    case 'open-checkin':
+    case 'checkin-preview':
+      openCheckinModal(el.dataset.idx != null ? el.dataset.idx : 0);
+      break;
+    case 'checkin-image':
+      downloadCheckinByIdx(el.dataset.idx != null ? el.dataset.idx : 0);
+      break;
+    case 'checkin-manual': {
+      const bid = document.getElementById('ckBook')?.value || '';
+      const bk = getBook(bid) || {};
+      const unit = (document.getElementById('ckUnit')?.value || '').trim();
+      const total = parseInt(document.getElementById('ckTotal')?.value || '0', 10);
+      const wrong = parseInt(document.getElementById('ckWrong')?.value || '0', 10);
+      if (!total || total < 1) { toast('请填写总题数', 'error'); return; }
+      if (Number.isNaN(wrong) || wrong < 0 || wrong > total) { toast('答错数必须在 0 到总题数之间', 'error'); return; }
+      openCheckinModal({
+        time: Date.now(), bookId: bid, bookName: bk.name || '英语学习',
+        unitName: unit || '全部单元', total, wrong, correct: total - wrong
+      });
+      break;
+    }
+  }
+}
+
+// ---------- Global Event & Keyboard Binding ----------
+function bindGlobalEvents() {
+  window.__vocabAppSubmitQuiz = () => submitQuizAnswer(render);
+
+  document.getElementById('themeToggle')?.addEventListener('click', toggleTheme);
+  document.getElementById('voiceStatusPill')?.addEventListener('click', () => navigate('settings'));
+
+  // Unified click delegation (inner buttons win cleanly without triggering parent row)
+  document.addEventListener('click', (e) => {
+    const sceneBtn = e.target.closest('[data-scene-action]');
+    if (sceneBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleSceneAction(sceneBtn, render);
+      return;
+    }
+    const actBtn = e.target.closest('[data-action]');
+    if (actBtn) {
+      // Do not intercept clicks inside an input inside a clickable word-row
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      e.preventDefault();
+      dispatchAction(actBtn.dataset.action, actBtn);
+    }
+  });
+
+  // Unified keyboard shortcuts
+  document.addEventListener('keydown', (e) => {
+    // Esc closes modal
+    if (e.key === 'Escape' && document.querySelector('#modalRoot .modal-overlay')) {
+      closeModal();
+      return;
+    }
+
+    // Alt+R replays audio in quiz or flashcard
+    if (e.altKey && (e.key === 'r' || e.key === 'R')) {
+      const q = getActiveQuiz();
+      if (currentRoute.view === 'test' && q && q.words[q.idx]) {
+        e.preventDefault();
+        speakWord(q.words[q.idx]);
+        return;
+      }
+      if (currentRoute.view === 'study' && document.getElementById('flashcard')) {
+        e.preventDefault();
+        speakCurrentCard();
+        return;
+      }
+    }
+
+    const typing = isTypingTarget(e.target);
+
+    // Study List keyboard controls
+    if (currentRoute.view === 'study' && document.getElementById('wordList')) {
+      if ((e.key === ' ' || e.code === 'Space') && !typing && document.getElementById('studioProgress')) {
+        if (e.target.tagName === 'BUTTON') e.target.blur();
+        e.preventDefault();
+        toggleContinuousPlayer();
+        return;
+      }
+      if (!typing && (e.key === 'g' || e.key === 'G') && document.getElementById('wangluGreenPlayBtn')) {
+        e.preventDefault();
+        toggleWangluGreenInPlace();
+        return;
+      }
+      if (!typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && document.getElementById('studioProgress')) {
+        e.preventDefault();
+        stepContinuousPlayer(e.key === 'ArrowRight' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const isRowInput = e.target.classList?.contains('row-type-in') || e.target.classList?.contains('typing-in');
+        if (!typing || isRowInput) {
+          e.preventDefault();
+          moveActiveRow(e.key === 'ArrowDown' ? 1 : -1, true);
+          return;
+        }
+      }
+      if (!typing && e.key === 'Enter') {
+        const row = document.querySelector('#wordList .word-row.row-active') || document.querySelector('#wordList .word-row');
+        const inp = row && row.querySelector('.row-type-in, .typing-in');
+        if (inp) { e.preventDefault(); inp.focus(); return; }
+      }
+    }
+
+    // Flashcard shortcuts
+    if (currentRoute.view === 'study' && document.getElementById('flashcard') && !typing) {
+      if (e.key === ' ' || e.code === 'Space') { e.preventDefault(); cardFlip(render); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); cardMove(-1, render); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); cardMove(1, render); return; }
+      if (e.key === 'r' || e.key === 'R') { e.preventDefault(); speakCurrentCard(); return; }
+      if (e.key === '1') { e.preventDefault(); cardMark(true, render); return; }
+      if (e.key === '2') { e.preventDefault(); cardMark(false, render); return; }
+    }
+
+    // Quiz Enter to advance after reveal
+    if (!typing && e.key === 'Enter' && e.target.tagName !== 'BUTTON') {
+      if (currentRoute.view === 'test') {
+        const q = getActiveQuiz();
+        if (q && q.revealed && !q.finished) {
+          e.preventDefault();
+          if (q.idx < q.words.length - 1) moveQuizQuestion(1, render);
+          else finishQuiz(navigate);
+          return;
+        }
+      }
+      if (currentRoute.view === 'scene') {
+        if (handleSceneEnterKey(render)) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+  });
+
+  // Hash navigation listener
+  window.addEventListener('hashchange', () => {
+    const next = parseHash();
+    if (next.view !== 'study') stopContinuousPlayer();
+    currentRoute = next;
+    render();
+    scrollToTopInstant();
+    requestAnimationFrame(scrollToTopInstant);
+  });
+
+  // Live Voice Status Pill
+  onVoiceStatus((info) => {
+    const pill = document.getElementById('voiceStatusPill');
+    if (!pill) return;
+    pill.textContent = info.label;
+    pill.classList.toggle('ready', !!info.localTtsAvailable);
+  });
+
+  // Live Speaking Animation on 🔊 Buttons
+  onSpeakingChange((wid, active) => {
+    document.querySelectorAll('.speak-btn.speaking').forEach((b) => b.classList.remove('speaking'));
+    if (active && wid) {
+      document.querySelectorAll(`.speak-btn[data-wid="${CSS.escape(wid)}"]`).forEach((b) => b.classList.add('speaking'));
+    }
+  });
+}
+
+// ---------- App Bootstrap ----------
+function bootstrap() {
+  initStore();
+  initSceneStore();
+  applyTheme(getState().settings.theme);
+  bindGlobalEvents();
+
+  currentRoute = parseHash();
+  render();
+
+  probeCapabilities();
+  initAutoSync((res) => {
+    if (res === 'pulled' || res === 'merged-pushed') {
+      toast('已从云端智能合并最新进度 ☁️', 'success');
+      render();
+    } else if (res === 'pushed') {
+      toast('已自动同步进度到云端 ☁️');
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', bootstrap);

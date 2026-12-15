@@ -1,10 +1,13 @@
 {
-  "name": "vocab-helper",
-  "version": "2.3.0",
+  "name": "vocab-helper-pro",
+  "version": "3.0.0",
   "private": true,
-  "description": "词汇助手：六级/雅思/高考/四级/王陆听力/生活场景 背单词网站（纯静态 + Vercel Blob 云同步）",
-  "scripts": {},
+  "description": "词汇助手 Pro：六级/雅思/高考/四级/王陆听力/船用英语/日常口语/生活场景看图 · 微软神经网络高清语音 + 智能合并云同步 + 遗忘曲线复习",
+  "scripts": {
+    "start": "python server.py"
+  },
   "dependencies": {
-    "@vercel/blob": "^2.2.0"
+    "@vercel/blob": "^2.2.0",
+    "msedge-tts": "^2.1.1"
   }
 }

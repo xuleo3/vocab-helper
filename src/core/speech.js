@@ -1,0 +1,607 @@
+// ============================================================
+// Studio-Grade Multi-Engine Speech Hub
+// Solves all v68 voice quality & reliability issues:
+//  Tier 1: Microsoft Neural TTS (Local server.py edge-tts -> 0ms disk cache + Cloud /api/tts)
+//  Tier 2: Dictionary Real Human Audio (Youdao US/UK direct in China, ~200ms)
+//  Tier 3: Smart-Ranked Browser Neural/Natural TTS (blocks robotic David/Zira/eSpeak)
+//  + Persistent IndexedDB MP3 Cache & LRU Blob URL Pool (zero memory leak!)
+//  + Pitch-preserving playbackRate (0.6x–1.5x)
+//  + Speech text normalization for abbreviations & parentheticals
+// ============================================================
+
+import { getState } from './store.js';
+import { clamp } from './utils.js';
+
+export const NEURAL_VOICES = [
+  { id: 'en-US-AvaNeural', label: 'Ava · 标准美音女声（旗舰推荐）', accent: 'en-US', gender: '女' },
+  { id: 'en-US-AndrewNeural', label: 'Andrew · 标准美音男声（清晰沉稳）', accent: 'en-US', gender: '男' },
+  { id: 'en-US-AriaNeural', label: 'Aria · 标准美音女声（播音清晰）', accent: 'en-US', gender: '女' },
+  { id: 'en-US-EmmaNeural', label: 'Emma · 自然美音女声（口语亲切）', accent: 'en-US', gender: '女' },
+  { id: 'en-US-JennyNeural', label: 'Jenny · 美音女声（柔和对话）', accent: 'en-US', gender: '女' },
+  { id: 'en-US-BrianNeural', label: 'Brian · 美音男声（新闻质感）', accent: 'en-US', gender: '男' },
+  { id: 'en-GB-SoniaNeural', label: 'Sonia · 标准英音女声（伦敦音）', accent: 'en-GB', gender: '女' },
+  { id: 'en-GB-RyanNeural', label: 'Ryan · 标准英音男声（醇厚清晰）', accent: 'en-GB', gender: '男' },
+  { id: 'en-GB-HollieNeural', label: 'Hollie · 英音女声（明亮自然）', accent: 'en-GB', gender: '女' },
+  { id: 'en-GB-OliverNeural', label: 'Oliver · 英音男声（温和标准）', accent: 'en-GB', gender: '男' }
+];
+
+const CLOUD_TTS_API = 'https://vocab-helper-blond.vercel.app/api/tts';
+const IDB_NAME = 'vocab_pro_audio_v1';
+const IDB_STORE = 'clips';
+const MAX_MEM_LRU = 80;
+
+// Runtime state
+let localTtsAvailable = false;
+let localCacheStats = { files: 0, bytes: 0 };
+let cloudTtsFailed = false;
+let activeEngineLabel = '检测中…';
+let genSeq = 0;
+let activeAudio = null;
+let activeAbort = null;
+let browserVoices = [];
+const memLru = new Map(); // cacheKey -> { url, size }
+const statusListeners = new Set();
+const speakingListeners = new Set();
+
+// ---------- IndexedDB Persistent Audio Cache ----------
+let dbPromise = null;
+function openDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (e) {
+      resolve(null);
+    }
+  });
+  return dbPromise;
+}
+
+async function idbGet(key) {
+  const db = await openDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result ? req.result.blob : null);
+      req.onerror = () => resolve(null);
+    } catch (e) { resolve(null); }
+  });
+}
+
+async function idbPut(key, blob) {
+  const db = await openDb();
+  if (!db || !blob) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put({ key, blob, ts: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch (e) { resolve(); }
+  });
+}
+
+export async function clearClientAudioCache() {
+  for (const entry of memLru.values()) {
+    try { URL.revokeObjectURL(entry.url); } catch (e) {}
+  }
+  memLru.clear();
+  const db = await openDb();
+  if (db) {
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (e) { resolve(); }
+    });
+  }
+  if (localTtsAvailable) {
+    try { await fetch('/api/tts/clear-cache', { method: 'POST' }); } catch (e) {}
+    await probeCapabilities();
+  }
+}
+
+export async function getClientAudioCacheCount() {
+  const db = await openDb();
+  if (!db) return 0;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).count();
+      req.onsuccess = () => resolve(req.result || 0);
+      req.onerror = () => resolve(0);
+    } catch (e) { resolve(0); }
+  });
+}
+
+function putMemLru(key, blob) {
+  if (memLru.has(key)) {
+    const existing = memLru.get(key);
+    memLru.delete(key);
+    memLru.set(key, existing);
+    return existing.url;
+  }
+  while (memLru.size >= MAX_MEM_LRU) {
+    const oldestKey = memLru.keys().next().value;
+    const oldest = memLru.get(oldestKey);
+    memLru.delete(oldestKey);
+    if (oldest) { try { URL.revokeObjectURL(oldest.url); } catch (e) {} }
+  }
+  const url = URL.createObjectURL(blob);
+  memLru.set(key, { url, size: blob.size || 0 });
+  return url;
+}
+
+// ---------- Text Normalization for Crystal-Clear Speech ----------
+const SHIPPING_ABBR_SPEAK = {
+  'B/L': 'B L',
+  'L/C': 'L C',
+  'T/T': 'T T',
+  'D/O': 'D O',
+  'S/O': 'S O',
+  'C/O': 'C O',
+  'A/C': 'A C',
+  'N/A': 'N A'
+};
+
+export function normalizeSpeechText(raw) {
+  let text = String(raw || '').trim();
+  if (!text) return '';
+  if (SHIPPING_ABBR_SPEAK[text.toUpperCase()]) return SHIPPING_ABBR_SPEAK[text.toUpperCase()];
+  // "RA(research assistant)" -> "R A, research assistant"
+  text = text.replace(/^([A-Z]{2,4})\(([^)]+)\)$/i, '$1, $2');
+  // Replace slashes between short words nicely ("too small / too big" -> "too small, or too big")
+  text = text.replace(/\s*\/\s*/g, ', ');
+  // Clean ellipses
+  text = text.replace(/\.{3,}|…+/g, ', ');
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function isSingleWord(text) {
+  return /^[a-zA-Z][a-zA-Z'\-]{0,36}$/.test(text);
+}
+
+// ---------- Voice Selection & Capability Detection ----------
+function refreshBrowserVoices() {
+  if (typeof speechSynthesis === 'undefined') { browserVoices = []; return; }
+  try { browserVoices = speechSynthesis.getVoices() || []; } catch (e) { browserVoices = []; }
+}
+
+if (typeof speechSynthesis !== 'undefined') {
+  refreshBrowserVoices();
+  try { speechSynthesis.onvoiceschanged = refreshBrowserVoices; } catch (e) {}
+}
+
+function scoreBrowserVoice(v, targetAccent) {
+  const name = (v.name || '').toLowerCase();
+  const lang = (v.lang || '').replace('_', '-').toLowerCase();
+  const target = (targetAccent || 'en-US').toLowerCase();
+
+  let score = 0;
+  if (lang === target) score += 60;
+  else if (lang.startsWith(target.slice(0, 2))) score += 25;
+  else return -1000;
+
+  // Prefer genuine Neural / Natural / Online / Google / Apple high-quality voices
+  if (name.includes('natural')) score += 130;
+  if (name.includes('neural')) score += 120;
+  if (name.includes('online')) score += 100;
+  if (name.includes('ava') || name.includes('aria') || name.includes('andrew') || name.includes('emma') || name.includes('sonia') || name.includes('ryan')) score += 45;
+  if (name.includes('google us english') || name.includes('google uk english')) score += 95;
+  if (name.includes('samantha') || name.includes('daniel') || name.includes('karen') || name.includes('serena') || name.includes('alex')) score += 80;
+
+  // Strongly penalize ancient robotic SAPI5 / eSpeak voices!
+  if (name.includes('david') || name.includes('zira') || name.includes('mark') || name.includes('hazel') || name.includes('george') || name.includes('susan')) score -= 85;
+  if (name.includes('espeak') || name.includes('compact') || name.includes('chinese') || name.includes('xiao')) score -= 120;
+
+  return score;
+}
+
+export function pickBestBrowserVoice(targetAccent = 'en-US') {
+  if (!browserVoices.length) refreshBrowserVoices();
+  let best = null;
+  let bestScore = -999;
+  for (const v of browserVoices) {
+    const sc = scoreBrowserVoice(v, targetAccent);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = v;
+    }
+  }
+  return best;
+}
+
+export function resolveVoiceAndAccent(opts = {}) {
+  const settings = getState().settings || {};
+  let accent = opts.accent || settings.accent || 'en-US';
+  if (accent === 'auto-exam') {
+    accent = (opts.examType === 'ielts' || opts.bookId === 'wanglu') ? 'en-GB' : 'en-US';
+  }
+  if (accent !== 'en-GB' && accent !== 'en-US') accent = 'en-US';
+
+  let voiceId = opts.voiceId;
+  if (!voiceId) {
+    if (accent === 'en-GB') {
+      voiceId = settings.ukVoiceId || 'en-GB-SoniaNeural';
+    } else {
+      const configured = settings.voiceId || 'en-US-AvaNeural';
+      voiceId = configured.startsWith('en-US') ? configured : 'en-US-AvaNeural';
+    }
+  }
+  return { accent, voiceId };
+}
+
+function notifyStatus() {
+  const info = getVoiceStatus();
+  statusListeners.forEach((fn) => { try { fn(info); } catch (e) {} });
+}
+
+function notifySpeaking(wid, active) {
+  speakingListeners.forEach((fn) => { try { fn(wid, active); } catch (e) {} });
+}
+
+export function onVoiceStatus(fn) {
+  statusListeners.add(fn);
+  return () => statusListeners.delete(fn);
+}
+
+export function onSpeakingChange(fn) {
+  speakingListeners.add(fn);
+  return () => speakingListeners.delete(fn);
+}
+
+export function getVoiceStatus() {
+  const settings = getState().settings || {};
+  const eng = settings.voiceEngine || 'auto';
+  let label = activeEngineLabel;
+  if (eng === 'browser') label = '🔊 浏览器优选语音';
+  else if (eng === 'dict') label = '🎙️ 词典原声 + 神经语音';
+  else if (localTtsAvailable) label = '🎙️ 微软神经语音 · 本地高清';
+  else if (!cloudTtsFailed) label = '🎙️ 神经语音 + 词典原声';
+  else label = '🎙️ 词典真人原声';
+  return {
+    localTtsAvailable,
+    localCacheStats,
+    engine: eng,
+    label
+  };
+}
+
+export async function probeCapabilities() {
+  if (typeof location === 'undefined' || location.protocol === 'file:') {
+    localTtsAvailable = false;
+    activeEngineLabel = '🎙️ 词典原声';
+    notifyStatus();
+    return getVoiceStatus();
+  }
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1600);
+    const res = await fetch('/api/health', { signal: ctrl.signal, cache: 'no-store' });
+    clearTimeout(t);
+    if (res.ok) {
+      const j = await res.json();
+      localTtsAvailable = !!(j && j.ok && j.tts);
+      localCacheStats = { files: j.cacheFiles || 0, bytes: j.cacheBytes || 0 };
+      activeEngineLabel = localTtsAvailable ? '🎙️ 微软神经语音 · 本地高清' : '🎙️ 词典原声';
+    }
+  } catch (e) {
+    localTtsAvailable = false;
+    activeEngineLabel = '🎙️ 神经语音 + 词典原声';
+  }
+  notifyStatus();
+  return getVoiceStatus();
+}
+
+// ---------- Audio Fetch & Playback Core ----------
+async function fetchWithTimeout(url, ms, signal) {
+  const ctrl = new AbortController();
+  const onOuterAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (!blob || blob.size < 256) throw new Error('Empty audio blob');
+    return blob;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onOuterAbort);
+  }
+}
+
+async function getNeuralBlob(text, voiceId, signal) {
+  const key = `neural::${voiceId}::${text}`;
+  if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache' };
+
+  const cachedBlob = await idbGet(key);
+  if (cachedBlob) {
+    return { url: putMemLru(key, cachedBlob), source: 'idb' };
+  }
+
+  // Try local server.py /api/tts first
+  if (localTtsAvailable) {
+    try {
+      const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const blob = await fetchWithTimeout(url, 8000, signal);
+      idbPut(key, blob);
+      return { url: putMemLru(key, blob), source: 'local-neural' };
+    } catch (e) {
+      if (e.name === 'AbortError' && signal && signal.aborted) throw e;
+    }
+  }
+
+  // Try Vercel Cloud /api/tts if not on localhost or local failed
+  if (!cloudTtsFailed) {
+    try {
+      const url = `${CLOUD_TTS_API}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const blob = await fetchWithTimeout(url, 3500, signal);
+      idbPut(key, blob);
+      return { url: putMemLru(key, blob), source: 'cloud-neural' };
+    } catch (e) {
+      if (e.name === 'AbortError' && signal && signal.aborted) throw e;
+      // Avoid repeated 3.5s delays on networks where Vercel is unreachable
+      cloudTtsFailed = true;
+      notifyStatus();
+    }
+  }
+
+  return null;
+}
+
+function youdaoUrl(text, accent) {
+  const type = accent === 'en-GB' ? 1 : 2;
+  return `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=${type}`;
+}
+
+function playAudioUrl(url, rate, mySeq) {
+  return new Promise((resolve, reject) => {
+    if (mySeq !== genSeq) { resolve(false); return; }
+    const a = new Audio(url);
+    activeAudio = a;
+    a.preload = 'auto';
+    try {
+      a.preservesPitch = true;
+      a.mozPreservesPitch = true;
+      a.webkitPreservesPitch = true;
+    } catch (e) {}
+    try { a.playbackRate = clamp(rate, 0.5, 2.0); } catch (e) {}
+
+    let settled = false;
+    const finish = (ok, err) => {
+      if (settled) return;
+      settled = true;
+      a.onended = null;
+      a.onerror = null;
+      if (activeAudio === a) activeAudio = null;
+      if (ok) resolve(true);
+      else reject(err || new Error('Audio playback error'));
+    };
+
+    a.onended = () => finish(true);
+    a.onerror = () => finish(false, new Error('Audio load/decode failed'));
+
+    const p = a.play();
+    if (p && p.catch) {
+      p.catch((err) => finish(false, err));
+    }
+  });
+}
+
+function playBrowserTts(text, accent, rate, mySeq) {
+  return new Promise((resolve, reject) => {
+    if (mySeq !== genSeq) { resolve(false); return; }
+    if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') {
+      reject(new Error('Web Speech API unavailable'));
+      return;
+    }
+    try { speechSynthesis.cancel(); } catch (e) {}
+
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = accent;
+    u.rate = clamp(rate, 0.5, 2.0);
+    const v = pickBestBrowserVoice(accent);
+    if (v) u.voice = v;
+
+    let settled = false;
+    let started = false;
+    let resumeTimer = null;
+    const cleanup = () => { if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; } };
+    const finish = (ok, err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (ok) resolve(true);
+      else reject(err || new Error('Browser TTS failed'));
+    };
+
+    u.onstart = () => { started = true; };
+    u.onend = () => finish(true);
+    u.onerror = () => finish(false, new Error('Browser TTS error'));
+
+    try {
+      speechSynthesis.speak(u);
+      try { speechSynthesis.resume(); } catch (e) {}
+    } catch (e) {
+      finish(false, e);
+      return;
+    }
+
+    // Chrome/Edge long-utterance keepalive
+    resumeTimer = setInterval(() => {
+      if (mySeq !== genSeq || settled) { cleanup(); return; }
+      try { speechSynthesis.resume(); } catch (e) {}
+    }, 1000);
+
+    // Timeout if TTS silently refuses to start
+    setTimeout(() => {
+      if (!settled && !started && mySeq === genSeq) {
+        try { speechSynthesis.cancel(); } catch (e) {}
+        finish(false, new Error('Browser TTS start timeout'));
+      }
+    }, 2200);
+  });
+}
+
+export function stopSpeech() {
+  genSeq++;
+  if (activeAbort) {
+    try { activeAbort.abort(); } catch (e) {}
+    activeAbort = null;
+  }
+  if (activeAudio) {
+    try {
+      activeAudio.onended = null;
+      activeAudio.onerror = null;
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch (e) {}
+    activeAudio = null;
+  }
+  try {
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+  } catch (e) {}
+  notifySpeaking(null, false);
+}
+
+/**
+ * Primary speech entry point.
+ * Returns a Promise<boolean> that resolves when playback finishes (or is superseded).
+ */
+export async function speak(rawText, opts = {}) {
+  const text = normalizeSpeechText(rawText);
+  if (!text) return false;
+
+  stopSpeech();
+  const mySeq = genSeq;
+  const ctrl = new AbortController();
+  activeAbort = ctrl;
+
+  const settings = getState().settings || {};
+  const engine = opts.engine || settings.voiceEngine || 'auto';
+  const rate = opts.rate != null ? opts.rate : (settings.ttsRate || 0.95);
+  const { accent, voiceId } = resolveVoiceAndAccent(opts);
+  const wid = opts.wid || null;
+
+  notifySpeaking(wid, true);
+
+  const tryNeural = async () => {
+    const clip = await getNeuralBlob(text, voiceId, ctrl.signal);
+    if (!clip || mySeq !== genSeq) return false;
+    await playAudioUrl(clip.url, rate, mySeq);
+    return true;
+  };
+
+  const tryYoudao = async () => {
+    if (mySeq !== genSeq) return false;
+    try {
+      await playAudioUrl(youdaoUrl(text, accent), rate, mySeq);
+      return true;
+    } catch (e) {
+      // Try alternate accent on Youdao before giving up
+      const alt = accent === 'en-GB' ? 'en-US' : 'en-GB';
+      await playAudioUrl(youdaoUrl(text, alt), rate, mySeq);
+      return true;
+    }
+  };
+
+  const tryBrowser = async () => {
+    if (mySeq !== genSeq) return false;
+    await playBrowserTts(text, accent, rate, mySeq);
+    return true;
+  };
+
+  let played = false;
+  const pipeline = [];
+  if (engine === 'browser') {
+    pipeline.push(tryBrowser, tryYoudao);
+  } else if (engine === 'dict') {
+    if (isSingleWord(text)) pipeline.push(tryYoudao, tryNeural, tryBrowser);
+    else pipeline.push(tryNeural, tryYoudao, tryBrowser);
+  } else {
+    // 'auto' & 'neural': Studio Microsoft Neural TTS first -> Youdao human audio -> Smart Browser Natural TTS
+    pipeline.push(tryNeural, tryYoudao, tryBrowser);
+  }
+
+  for (const step of pipeline) {
+    if (mySeq !== genSeq) break;
+    try {
+      const ok = await step();
+      if (ok) { played = true; break; }
+    } catch (e) {
+      if (mySeq !== genSeq) break;
+    }
+  }
+
+  if (mySeq === genSeq) {
+    notifySpeaking(wid, false);
+    if (typeof opts.onend === 'function') {
+      try { opts.onend(played); } catch (e) {}
+    }
+  }
+  return played;
+}
+
+export function speakWord(word, opts = {}) {
+  if (!word) return Promise.resolve(false);
+  const text = word.headword || word.en || '';
+  return speak(text, Object.assign({
+    wid: word.id || null,
+    examType: word.examType,
+    bookId: word.bookId
+  }, opts));
+}
+
+/**
+ * Prefetch upcoming words/sentences so continuous listening & flashcards have 0ms delay!
+ */
+export function preloadItems(items = [], opts = {}) {
+  if (!items || !items.length) return;
+  const settings = getState().settings || {};
+  if ((settings.voiceEngine || 'auto') === 'browser') return;
+
+  const prepared = [];
+  for (const raw of items.slice(0, 6)) {
+    const text = normalizeSpeechText(typeof raw === 'string' ? raw : (raw.headword || raw.en || ''));
+    if (!text) continue;
+    const { voiceId } = resolveVoiceAndAccent(
+      typeof raw === 'object' ? Object.assign({}, opts, { examType: raw.examType, bookId: raw.bookId }) : opts
+    );
+    prepared.push({ text, voice: voiceId });
+  }
+  if (!prepared.length) return;
+
+  // 1. Kick off server-side parallel pre-synthesis when local edge-tts is running
+  if (localTtsAvailable) {
+    fetch('/api/tts/prefetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: prepared })
+    }).catch(() => {});
+
+    // Also pull the next 2 directly into client IndexedDB/LRU cache
+    prepared.slice(0, 2).forEach((it) => {
+      const key = `neural::${it.voice}::${it.text}`;
+      if (!memLru.has(key)) {
+        getNeuralBlob(it.text, it.voice, null).catch(() => {});
+      }
+    });
+  }
+}
