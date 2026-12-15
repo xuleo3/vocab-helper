@@ -2949,7 +2949,7 @@ async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, s
     }
   };
 
-  const concurrency = Math.min(3, tasks.length);
+  const concurrency = Math.min(localTtsAvailable ? 6 : 3, tasks.length);
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return {
     total,
@@ -4240,7 +4240,14 @@ function renderStudy(params = {}) {
     if (!unitId) {
       stopContinuousPlayer();
       html += `
-        <div class="section-title"><h2>📅 16 周出国口语跟读计划</h2></div>
+        <div class="section-title">
+          <h2>📅 16 周出国口语跟读计划</h2>
+          <div class="btn-row tight">
+            ${audioCacheTask.running
+              ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
+              : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio">⬇️ 缓存整本语音 (${words.length})</button>`}
+          </div>
+        </div>
         <p class="muted small" style="margin-bottom:14px">每周一个真实生活场景：支持微软神经网络标准美音连续朗读、慢速跟读、遮挡英文练口译、遮挡中文练听力。</p>
         <div class="oral-plan-grid">
           ${ORAL_PLAN.map((wk) => {
@@ -4420,7 +4427,7 @@ function renderStudyList(book, words, unitId, listMode) {
     ${words.length ? (
       audioCacheTask.running
         ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
-        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元微软神经网络美音离线存进浏览器，出门无 VPN 也可听">⬇️ 缓存本单元语音</button>`
+        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元/整本微软神经网络美音离线存进浏览器，出门无 VPN 也可听">${unitId ? `⬇️ 缓存本单元语音 (${words.length})` : `⬇️ 缓存整本语音 (${words.length})`}</button>`
     ) : ''}
     <span class="muted small">${kw ? `匹配 ${filtered.length} / ` : ''}${words.length} ${isOral ? '句' : '词'}</span>
   </div>`;
@@ -4797,12 +4804,11 @@ function cancelUnitAudioCache(rerender) {
 async function startUnitAudioCache(rerender) {
   if (audioCacheTask.running) return;
   const allWords = getCurrentWords();
-  if (!allWords.length) { toast('当前单元没有单词', 'error'); return; }
+  if (!allWords.length) { toast('当前范围没有单词', 'error'); return; }
 
-  // Cap at 150 words if viewing entire book so browser won't queue 5000 requests at once
-  const batch = (!currentStudyUnitId && allWords.length > 150) ? allWords.slice(0, 150) : allWords;
-  if (!currentStudyUnitId && allWords.length > 150) {
-    toast('未选单元，本次将先离线缓存前 150 个词（建议先选具体单元）');
+  const batch = allWords;
+  if (!currentStudyUnitId && batch.length >= 1000) {
+    toast(`开始缓存整本 ${batch.length} 词（随时可点取消，已缓存的会自动跳过）`, 'info', 3500);
   }
 
   const ctrl = new AbortController();
@@ -4818,11 +4824,16 @@ async function startUnitAudioCache(rerender) {
     ? { accent: 'en-GB' }
     : {};
 
+  let lastUiAt = 0;
   const res = await cacheWordsNeuralAudio(batch, opts, (p) => {
     audioCacheTask.done = p.done;
     audioCacheTask.total = p.total;
-    const badge = document.getElementById('unitCacheProg');
-    if (badge) badge.textContent = `正在缓存神经语音 ${p.done}/${p.total}…`;
+    const now = Date.now();
+    if (now - lastUiAt >= 120 || p.done >= p.total) {
+      lastUiAt = now;
+      const badge = document.getElementById('unitCacheProg');
+      if (badge) badge.textContent = `正在缓存神经语音 ${p.done}/${p.total}（新增 ${p.newlyCached} · 已有 ${p.skipped}）…`;
+    }
   }, ctrl.signal);
 
   audioCacheTask.running = false;

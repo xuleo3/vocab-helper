@@ -709,7 +709,7 @@ export async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = 
     }
   };
 
-  const concurrency = Math.min(3, tasks.length);
+  const concurrency = Math.min(localTtsAvailable ? 6 : 3, tasks.length);
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return {
     total,
