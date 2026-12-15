@@ -5,15 +5,15 @@
 // - Built-in data / scene_imgs / icons / TTS MP3: pure Cache-First
 // - /api/sync, /api/health, /api/tts/prefetch: always network
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v302';
+const APP_CACHE = 'vocab-pro-app-v303';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
 const APP_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=302',
-  './dist/app.bundle.js?v=302',
+  './css/app.css?v=303',
+  './dist/app.bundle.js?v=303',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',

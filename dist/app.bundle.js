@@ -2923,20 +2923,26 @@ async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, s
     while (cursor < tasks.length) {
       if (signal && signal.aborted) return;
       const item = tasks[cursor++];
-      try {
-        const existing = await idbGet(item.key);
-        if (existing) {
-          skipped++;
-        } else {
-          const base = localTtsAvailable ? '/api/tts' : getCloudTtsApi();
-          const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}`;
-          const blob = await fetchWithTimeout(url, localTtsAvailable ? 10000 : 5000, signal);
-          await idbPut(item.key, blob);
-          newlyCached++;
+      let ok = false;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+        if (signal && signal.aborted) return;
+        try {
+          const existing = await idbGet(item.key);
+          if (existing) {
+            skipped++;
+            ok = true;
+          } else {
+            const base = localTtsAvailable ? '/api/tts' : getCloudTtsApi();
+            const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}`;
+            const blob = await fetchWithTimeout(url, localTtsAvailable ? 15000 : 7000, signal);
+            await idbPut(item.key, blob);
+            newlyCached++;
+            ok = true;
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError' && signal && signal.aborted) return;
+          if (attempt === 1) failed++;
         }
-      } catch (e) {
-        if (e && e.name === 'AbortError' && signal && signal.aborted) return;
-        failed++;
       }
       done++;
       emit();
