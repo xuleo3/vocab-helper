@@ -11,6 +11,7 @@ import {
   probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord
 } from './core/speech.js';
 import { initAutoSync } from './core/cloud.js';
+import { initPwa } from './core/pwa.js';
 import { isTypingTarget } from './core/utils.js';
 import { closeModal, toast } from './ui/components.js';
 
@@ -524,6 +525,7 @@ function bindGlobalEvents() {
 function bootstrap() {
   initStore();
   initSceneStore();
+  initPwa();
   applyTheme(getState().settings.theme);
   bindGlobalEvents();
 

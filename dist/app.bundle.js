@@ -3270,6 +3270,225 @@ exports.cloudSync = cloudSync;
 exports.initAutoSync = initAutoSync;
 
     },
+    "src/core/pwa.js": function (exports, __req) {
+// ============================================================
+// Offline-First PWA Manager (v3.3 / v306)
+// - Captures Android beforeinstallprompt for 1-tap Home Screen install
+// - Requests navigator.storage.persist() to protect cache & IndexedDB
+// - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
+// ============================================================
+const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
+const APP_CACHE_NAME = 'vocab-pro-app-v306';
+const CORE_OFFLINE_ASSETS = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './css/app.css?v=306',
+  './dist/app.bundle.js?v=306',
+  './data/data.js',
+  './data/wanglu_data.js',
+  './data/ship_data.js',
+  './data/oral_data.js',
+  './data/scene_data.js'
+];
+const OPTIONAL_OFFLINE_ASSETS = [
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './scene_imgs/animals.png',
+  './scene_imgs/body.jpg',
+  './scene_imgs/clothing.jpg',
+  './scene_imgs/food.jpg',
+  './scene_imgs/fruitveg.jpg',
+  './scene_imgs/health.png',
+  './scene_imgs/home.jpg',
+  './scene_imgs/jobs.jpg',
+  './scene_imgs/kitchen.jpg',
+  './scene_imgs/money.jpg',
+  './scene_imgs/outdoors.jpg',
+  './scene_imgs/places.jpg',
+  './scene_imgs/school.jpg',
+  './scene_imgs/sports.jpg',
+  './scene_imgs/study.jpg',
+  './scene_imgs/traffic.jpg',
+  './scene_imgs/travel.jpg',
+  './scene_imgs/weather.jpg'
+];
+
+let deferredInstallPrompt = null;
+let pwaInitialized = false;
+function initPwa() {
+  if (pwaInitialized || typeof window === 'undefined') return;
+  pwaInitialized = true;
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+  });
+
+  if (window.isSecureContext && navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(() => false);
+  }
+}
+function getEnvFlags() {
+  const host = (typeof location !== 'undefined' && location.hostname) || '';
+  const proto = (typeof location !== 'undefined' && location.protocol) || '';
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+  const isSecureContext = typeof window !== 'undefined' ? !!window.isSecureContext : false;
+  const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  const isInsecureLan = proto === 'http:' && !isLocalhost;
+  const isWeChat = /MicroMessenger/i.test(ua);
+  const isStandalone = typeof window !== 'undefined' && (
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    navigator.standalone === true
+  );
+  return {
+    isSecureContext,
+    isInsecureLan,
+    isWeChat,
+    isStandalone,
+    canPromptInstall: !!deferredInstallPrompt,
+    origin: typeof location !== 'undefined' ? location.origin : ''
+  };
+}
+async function promptPwaInstall() {
+  if (!deferredInstallPrompt) {
+    return { supported: false, outcome: 'unavailable' };
+  }
+  const promptEvt = deferredInstallPrompt;
+  promptEvt.prompt();
+  const res = await promptEvt.userChoice.catch(() => ({ outcome: 'dismissed' }));
+  if (res && res.outcome === 'accepted') {
+    deferredInstallPrompt = null;
+  }
+  return { supported: true, outcome: (res && res.outcome) || 'dismissed' };
+}
+
+async function countCached(cache, urls, ignoreSearch) {
+  let count = 0;
+  for (let i = 0; i < urls.length; i++) {
+    const hit = await cache.match(urls[i], ignoreSearch ? { ignoreSearch: true } : undefined);
+    if (hit) count++;
+  }
+  return count;
+}
+async function getOfflineReadiness() {
+  const env = getEnvFlags();
+  const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && env.isSecureContext;
+  let swRegistered = false;
+  let swControlled = false;
+  let persisted = false;
+  let cachedCore = 0;
+  let cachedOptional = 0;
+
+  if (swSupported) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      swRegistered = !!(reg && (reg.active || reg.installing || reg.waiting));
+      swControlled = !!navigator.serviceWorker.controller;
+    } catch (e) {}
+  }
+
+  if (env.isSecureContext && navigator.storage && navigator.storage.persisted) {
+    try {
+      persisted = await navigator.storage.persisted();
+    } catch (e) {}
+  }
+
+  if (env.isSecureContext && typeof caches !== 'undefined') {
+    try {
+      const hasCache = await caches.has(APP_CACHE_NAME);
+      if (hasCache) {
+        const cache = await caches.open(APP_CACHE_NAME);
+        cachedCore = await countCached(cache, CORE_OFFLINE_ASSETS, false);
+        cachedOptional = await countCached(cache, OPTIONAL_OFFLINE_ASSETS, true);
+      }
+    } catch (e) {}
+  }
+
+  const ready = swSupported && (swRegistered || swControlled) && cachedCore >= CORE_OFFLINE_ASSETS.length;
+  return {
+    ...env,
+    swSupported,
+    swRegistered,
+    swControlled,
+    persisted,
+    cachedCore,
+    totalCore: CORE_OFFLINE_ASSETS.length,
+    cachedOptional,
+    totalOptional: OPTIONAL_OFFLINE_ASSETS.length,
+    ready
+  };
+}
+
+async function cacheOneWithRetry(cache, url, ignoreSearch) {
+  const hit = await cache.match(url, ignoreSearch ? { ignoreSearch: true } : undefined);
+  if (hit) return true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(new Request(url, { cache: 'reload' }));
+      if (res && res.ok) {
+        await cache.put(url, res);
+        return true;
+      }
+    } catch (e) {}
+  }
+  return false;
+}
+async function warmOfflineCache(onProgress = null) {
+  const env = getEnvFlags();
+  if (!env.isSecureContext || typeof caches === 'undefined') {
+    throw new Error('当前网址非安全上下文（HTTPS），浏览器禁止开启离线缓存，请打开永久 HTTPS 网址');
+  }
+
+  if (navigator.storage && navigator.storage.persist) {
+    try { await navigator.storage.persist(); } catch (e) {}
+  }
+
+  if ('serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      if (reg && reg.update) reg.update().catch(() => {});
+    } catch (e) {}
+  }
+
+  const cache = await caches.open(APP_CACHE_NAME);
+  const items = [
+    ...CORE_OFFLINE_ASSETS.map((url) => ({ url, ignoreSearch: false })),
+    ...OPTIONAL_OFFLINE_ASSETS.map((url) => ({ url, ignoreSearch: true }))
+  ];
+  const total = items.length;
+  let done = 0;
+  let failed = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const ok = await cacheOneWithRetry(cache, items[i].url, items[i].ignoreSearch);
+    done++;
+    if (!ok) failed++;
+    if (onProgress) {
+      try { onProgress({ done, total, failed }); } catch (e) {}
+    }
+  }
+
+  const readiness = await getOfflineReadiness();
+  return { done, total, failed, readiness };
+}
+
+exports.initPwa = initPwa;
+exports.getEnvFlags = getEnvFlags;
+exports.promptPwaInstall = promptPwaInstall;
+exports.getOfflineReadiness = getOfflineReadiness;
+exports.warmOfflineCache = warmOfflineCache;
+exports.PERM_PWA_URL = PERM_PWA_URL;
+exports.APP_CACHE_NAME = APP_CACHE_NAME;
+exports.CORE_OFFLINE_ASSETS = CORE_OFFLINE_ASSETS;
+exports.OPTIONAL_OFFLINE_ASSETS = OPTIONAL_OFFLINE_ASSETS;
+
+    },
     "src/ui/components.js": function (exports, __req) {
 // ============================================================
 // Reusable UI Components: Toast, Modal, Confirm, Badges, Word Detail
@@ -7353,6 +7572,7 @@ const { getState, setSettings, exportFullBackup, importFullBackup, resetAll } = 
 const { exportSceneSyncObject, mergeSceneSyncObject } = __req("src/core/sceneStore.js");
 const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities, importVoicePackFile } = __req("src/core/speech.js");
 const { getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync } = __req("src/core/cloud.js");
+const { PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall } = __req("src/core/pwa.js");
 const { esc, downloadBlob, formatBytes } = __req("src/core/utils.js");
 const { confirmBox, toast } = __req("src/ui/components.js");
 function renderSettings() {
@@ -7362,11 +7582,39 @@ function renderSettings() {
   const usVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-US');
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
+  const env = getEnvFlags();
 
   return `
     <div class="page-head">
       <h1>⚙️ 设置中心</h1>
-      <p class="muted">配置微软神经网络高清语音、判分规则、艾宾浩斯每日目标、云同步与本地备份。</p>
+      <p class="muted">配置离线 PWA 永久安装、微软神经网络语音、判分规则、艾宾浩斯目标与云同步。</p>
+    </div>
+
+    <div class="section-title"><h2>📱 手机永久离线使用（免 VPN · 免电脑）</h2></div>
+    <div class="card form-card" id="pwaOfflineCard">
+      ${env.isInsecureLan ? `
+        <div class="quiz-note bad" style="margin-bottom:12px">
+          <div style="font-weight:800;margin-bottom:4px">⚠️ 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
+          <div class="small">手机 Chrome / 自带浏览器出于安全限制，也禁止对 <code>http://局域网IP</code> 开启离线缓存与桌面安装。要做到<b>没电脑、没 VPN 也随时能进</b>，请用手机系统浏览器打开永久离线网址并添加到手机桌面，再导入一次 <code>.vpack</code> 语音包即可。</div>
+        </div>
+      ` : ''}
+      ${env.isWeChat ? `
+        <div class="quiz-note bad" style="margin-bottom:12px">
+          <div style="font-weight:800;margin-bottom:4px">⚠️ 检测到微信内置浏览器</div>
+          <div class="small">微信内无法安装到桌面，关闭后缓存也可能被回收。请点击右上角 <b>···</b> → 选择 <b>「在浏览器打开」</b>（Chrome / 手机自带浏览器），再点击下方一键缓存和安装。</div>
+        </div>
+      ` : ''}
+
+      <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
+
+      <div class="btn-row" style="margin-bottom:10px">
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>🔄 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>📲 安装到手机桌面</button>
+        <button class="btn btn-sm" type="button" data-action="copy-perm-url">📋 复制永久离线网址</button>
+      </div>
+      <div class="muted small" id="pwaActionProg">
+        永久免 VPN 离线网址：<code>${esc(PERM_PWA_URL)}</code>（安卓首次联网打开一次并缓存完成后，关掉电脑、开飞行模式都能像本地 App 一样秒开；<code>.vpack</code> 语音包需在该永久网址下导入一次）。
+      </div>
     </div>
 
     <div class="section-title"><h2>🎙️ 高清语音中心（Studio Voice）</h2></div>
@@ -7451,8 +7699,8 @@ function renderSettings() {
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
         <div class="quiz-note ok" style="margin-top:14px">
-          <div style="font-weight:800;margin-bottom:4px">📱 手机免 VPN 同 Wi-Fi 直连（直享本机微软神经美音）</div>
-          <div class="small" style="margin-bottom:8px">手机与电脑连同一个 Wi-Fi，用手机浏览器打开下面网址即可免 VPN 秒开、同步听到本机高清神经语音并可一键缓存单元语音：</div>
+          <div style="font-weight:800;margin-bottom:4px">🏠 家里同 Wi-Fi 临时直连（需电脑开机）</div>
+          <div class="small" style="margin-bottom:8px">适合在家连着同一个 Wi-Fi 时临时同步本机最新语音缓存；出门或关电脑后请改用上方 <b>永久离线网址</b>（<code>${esc(PERM_PWA_URL)}</code>）：</div>
           ${vStatus.lanUrls.map((u) => `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
               <code>${esc(u)}</code>
@@ -7540,6 +7788,25 @@ function renderSettings() {
     </div>
   `;
 }
+
+function formatPwaStatusHtml(r) {
+  if (!r || !r.swSupported) {
+    return `<span class="tag">当前环境不支持离线 PWA</span> <span class="muted">请改用 HTTPS 永久网址在手机浏览器打开</span>`;
+  }
+  const coreTag = r.ready
+    ? `<span class="tag tag-green">✅ 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
+    : `<span class="tag tag-blue">⏳ 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
+  const optText = `配图与图标 ${r.cachedOptional}/${r.totalOptional}`;
+  const persistText = r.persisted ? '持久化防清理：已锁定 ✓' : '持久化防清理：点左侧按钮可申请';
+  const appText = r.isStandalone ? '已作为桌面 App 打开 ✓' : (r.canPromptInstall ? '可直接一键安装到桌面' : '可在浏览器菜单点「添加到主屏幕」');
+  return `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      ${coreTag}
+      <span class="tag">${r.swControlled ? '离线引擎已接管' : (r.swRegistered ? '离线引擎已注册' : '待注册')}</span>
+    </div>
+    <div class="muted small">${optText} · ${persistText} · ${appText}</div>
+  `;
+}
 function afterSettingsRender(rerender) {
   const bind = (id, evt, fn) => {
     const el = document.getElementById(id);
@@ -7565,9 +7832,62 @@ function afterSettingsRender(rerender) {
     const info = document.getElementById('audioCacheInfo');
     if (info) info.textContent = `浏览器已离线缓存 ${cnt} 条高清语音片段`;
   });
+
+  getOfflineReadiness().then((r) => {
+    const box = document.getElementById('pwaStatusBox');
+    if (box) box.innerHTML = formatPwaStatusHtml(r);
+  });
 }
 function handleSettingsAction(action, el, rerender) {
   switch (action) {
+    case 'copy-perm-url': {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(PERM_PWA_URL)
+          .then(() => toast('永久离线网址已复制 📋，请在手机系统浏览器打开', 'success', 3800))
+          .catch(() => toast(`请复制网址：${PERM_PWA_URL}`));
+      } else {
+        toast(`请复制网址：${PERM_PWA_URL}`);
+      }
+      return true;
+    }
+    case 'pwa-warm-cache': {
+      const prog = document.getElementById('pwaActionProg');
+      if (prog) prog.textContent = '正在校验并缓存整站离线资源…';
+      toast('开始补齐整站离线缓存…');
+      warmOfflineCache((p) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = `正在离线缓存整站文件：${p.done} / ${p.total}（失败 ${p.failed}）…`;
+      }).then((res) => {
+        const box = document.getElementById('pwaStatusBox');
+        if (box) box.innerHTML = formatPwaStatusHtml(res.readiness);
+        const elP = document.getElementById('pwaActionProg');
+        const msg = res.readiness.ready
+          ? `✅ 已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
+          : `缓存完成 ${res.done}/${res.total}（失败 ${res.failed}），请刷新页面后再试一次。`;
+        if (elP) elP.textContent = msg;
+        toast(res.readiness.ready ? '整站已完全离线缓存 ✅' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
+      }).catch((e) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = `离线缓存失败：${e.message}`;
+        toast(e.message, 'error', 4200);
+      });
+      return true;
+    }
+    case 'pwa-install': {
+      promptPwaInstall().then((res) => {
+        if (res.supported && res.outcome === 'accepted') {
+          toast('已添加到手机桌面 🎉，以后直接点桌面图标免电脑秒开！', 'success', 4500);
+          rerender();
+        } else if (res.supported) {
+          toast('已取消桌面安装');
+        } else {
+          const env = getEnvFlags();
+          if (env.isStandalone) toast('当前已是从桌面 App 模式打开 ✓', 'success');
+          else toast('请点浏览器右上角菜单（⋮）→「添加到主屏幕 / 安装应用」', 'success', 4500);
+        }
+      });
+      return true;
+    }
     case 'pick-voice': {
       const voiceId = el.dataset.voice;
       const accent = el.dataset.accent;
@@ -7739,6 +8059,7 @@ const { initStore, getState, getWord, getBook, setSettings, setTheme, markMaster
 const { initSceneStore } = __req("src/core/sceneStore.js");
 const { probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord } = __req("src/core/speech.js");
 const { initAutoSync } = __req("src/core/cloud.js");
+const { initPwa } = __req("src/core/pwa.js");
 const { isTypingTarget } = __req("src/core/utils.js");
 const { closeModal, toast } = __req("src/ui/components.js");const { renderDashboard } = __req("src/views/dashboard.js");
 const { renderBooks, openImportModal, confirmDeleteBook } = __req("src/views/books.js");
@@ -8226,6 +8547,7 @@ function bindGlobalEvents() {
 function bootstrap() {
   initStore();
   initSceneStore();
+  initPwa();
   applyTheme(getState().settings.theme);
   bindGlobalEvents();
 

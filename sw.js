@@ -1,24 +1,26 @@
 // ============================================================
-// Service Worker (v3.1 / v302) — True Offline-First PWA
-// - Precaches ALL core assets, 5 datasets, 18 scene images & 3 icons
-// - App shell: Cache-First + background Stale-While-Revalidate (<100ms boot!)
-// - Built-in data / scene_imgs / icons / TTS MP3: pure Cache-First
-// - /api/sync, /api/health, /api/tts/prefetch: always network
+// Service Worker (v3.3 / v306) — Bulletproof Offline-First PWA
+// - Atomically caches all CORE_ASSETS with retries before replacing old cache
+// - Best-effort precaches icons & scene images
+// - Instant cache-first boot for navigation, built-in datasets & TTS MP3
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v305';
+const APP_CACHE = 'vocab-pro-app-v306';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
-const APP_ASSETS = [
+const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=305',
-  './dist/app.bundle.js?v=305',
+  './css/app.css?v=306',
+  './dist/app.bundle.js?v=306',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
   './data/oral_data.js',
-  './data/scene_data.js',
+  './data/scene_data.js'
+];
+
+const OPTIONAL_ASSETS = [
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -42,14 +44,30 @@ const APP_ASSETS = [
   './scene_imgs/weather.jpg'
 ];
 
+async function cacheWithRetry(cache, url, retries = 2) {
+  let lastErr = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const res = await fetch(new Request(url, { cache: 'reload' }));
+      if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 0} for ${url}`);
+      await cache.put(url, res);
+      return true;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error(`Failed to cache ${url}`);
+}
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(APP_CACHE)
-      .then((cache) => Promise.all(
-        APP_ASSETS.map((url) => cache.add(url).catch(() => null))
-      ))
-      .then(() => self.skipWaiting())
-  );
+  e.waitUntil((async () => {
+    const cache = await caches.open(APP_CACHE);
+    // Core assets MUST succeed so an incomplete SW never wipes a working offline cache
+    await Promise.all(CORE_ASSETS.map((url) => cacheWithRetry(cache, url, 2)));
+    // Optional icons/images are cached best-effort
+    await Promise.allSettled(OPTIONAL_ASSETS.map((url) => cacheWithRetry(cache, url, 1)));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (e) => {
@@ -92,6 +110,30 @@ self.addEventListener('fetch', (e) => {
 
   if (url.origin !== self.location.origin) return;
 
+  // Instant Cache-First navigation boot with background network refresh
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      caches.open(APP_CACHE).then(async (cache) => {
+        const hit =
+          (await cache.match(req, { ignoreSearch: true })) ||
+          (await cache.match('./index.html', { ignoreSearch: true })) ||
+          (await cache.match('./', { ignoreSearch: true }));
+        const netPromise = fetch(req).then((res) => {
+          if (res && res.ok) cache.put('./index.html', res.clone()).catch(() => {});
+          return res;
+        }).catch(() => null);
+
+        if (hit) {
+          e.waitUntil(netPromise);
+          return hit;
+        }
+        const netRes = await netPromise;
+        return netRes || new Response('Offline', { status: 503, statusText: 'Offline' });
+      })
+    );
+    return;
+  }
+
   // Pure Cache-First for heavy immutable assets (built-in datasets, photos, icons)
   if (
     url.pathname.includes('/data/') ||
@@ -110,7 +152,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Cache-First with background Stale-While-Revalidate for app shell (instant offline boot!)
+  // Cache-First with background Stale-While-Revalidate for app shell files
   e.respondWith(
     caches.open(APP_CACHE).then(async (cache) => {
       const hit = await cache.match(req, { ignoreSearch: true });
@@ -124,12 +166,7 @@ self.addEventListener('fetch', (e) => {
         return hit;
       }
       const netRes = await netPromise;
-      if (netRes) return netRes;
-      if (req.mode === 'navigate') {
-        const fallback = await cache.match('./index.html', { ignoreSearch: true });
-        if (fallback) return fallback;
-      }
-      return new Response('Offline', { status: 503, statusText: 'Offline' });
+      return netRes || new Response('Offline', { status: 503, statusText: 'Offline' });
     })
   );
 });

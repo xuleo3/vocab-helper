@@ -17,6 +17,9 @@ import {
 import {
   getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
 } from '../core/cloud.js';
+import {
+  PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall
+} from '../core/pwa.js';
 import { esc, downloadBlob, formatBytes } from '../core/utils.js';
 import { confirmBox, toast } from '../ui/components.js';
 
@@ -27,11 +30,39 @@ export function renderSettings() {
   const usVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-US');
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
+  const env = getEnvFlags();
 
   return `
     <div class="page-head">
       <h1>⚙️ 设置中心</h1>
-      <p class="muted">配置微软神经网络高清语音、判分规则、艾宾浩斯每日目标、云同步与本地备份。</p>
+      <p class="muted">配置离线 PWA 永久安装、微软神经网络语音、判分规则、艾宾浩斯目标与云同步。</p>
+    </div>
+
+    <div class="section-title"><h2>📱 手机永久离线使用（免 VPN · 免电脑）</h2></div>
+    <div class="card form-card" id="pwaOfflineCard">
+      ${env.isInsecureLan ? `
+        <div class="quiz-note bad" style="margin-bottom:12px">
+          <div style="font-weight:800;margin-bottom:4px">⚠️ 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
+          <div class="small">手机 Chrome / 自带浏览器出于安全限制，也禁止对 <code>http://局域网IP</code> 开启离线缓存与桌面安装。要做到<b>没电脑、没 VPN 也随时能进</b>，请用手机系统浏览器打开永久离线网址并添加到手机桌面，再导入一次 <code>.vpack</code> 语音包即可。</div>
+        </div>
+      ` : ''}
+      ${env.isWeChat ? `
+        <div class="quiz-note bad" style="margin-bottom:12px">
+          <div style="font-weight:800;margin-bottom:4px">⚠️ 检测到微信内置浏览器</div>
+          <div class="small">微信内无法安装到桌面，关闭后缓存也可能被回收。请点击右上角 <b>···</b> → 选择 <b>「在浏览器打开」</b>（Chrome / 手机自带浏览器），再点击下方一键缓存和安装。</div>
+        </div>
+      ` : ''}
+
+      <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
+
+      <div class="btn-row" style="margin-bottom:10px">
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>🔄 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>📲 安装到手机桌面</button>
+        <button class="btn btn-sm" type="button" data-action="copy-perm-url">📋 复制永久离线网址</button>
+      </div>
+      <div class="muted small" id="pwaActionProg">
+        永久免 VPN 离线网址：<code>${esc(PERM_PWA_URL)}</code>（安卓首次联网打开一次并缓存完成后，关掉电脑、开飞行模式都能像本地 App 一样秒开；<code>.vpack</code> 语音包需在该永久网址下导入一次）。
+      </div>
     </div>
 
     <div class="section-title"><h2>🎙️ 高清语音中心（Studio Voice）</h2></div>
@@ -116,8 +147,8 @@ export function renderSettings() {
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
         <div class="quiz-note ok" style="margin-top:14px">
-          <div style="font-weight:800;margin-bottom:4px">📱 手机免 VPN 同 Wi-Fi 直连（直享本机微软神经美音）</div>
-          <div class="small" style="margin-bottom:8px">手机与电脑连同一个 Wi-Fi，用手机浏览器打开下面网址即可免 VPN 秒开、同步听到本机高清神经语音并可一键缓存单元语音：</div>
+          <div style="font-weight:800;margin-bottom:4px">🏠 家里同 Wi-Fi 临时直连（需电脑开机）</div>
+          <div class="small" style="margin-bottom:8px">适合在家连着同一个 Wi-Fi 时临时同步本机最新语音缓存；出门或关电脑后请改用上方 <b>永久离线网址</b>（<code>${esc(PERM_PWA_URL)}</code>）：</div>
           ${vStatus.lanUrls.map((u) => `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
               <code>${esc(u)}</code>
@@ -206,6 +237,25 @@ export function renderSettings() {
   `;
 }
 
+function formatPwaStatusHtml(r) {
+  if (!r || !r.swSupported) {
+    return `<span class="tag">当前环境不支持离线 PWA</span> <span class="muted">请改用 HTTPS 永久网址在手机浏览器打开</span>`;
+  }
+  const coreTag = r.ready
+    ? `<span class="tag tag-green">✅ 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
+    : `<span class="tag tag-blue">⏳ 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
+  const optText = `配图与图标 ${r.cachedOptional}/${r.totalOptional}`;
+  const persistText = r.persisted ? '持久化防清理：已锁定 ✓' : '持久化防清理：点左侧按钮可申请';
+  const appText = r.isStandalone ? '已作为桌面 App 打开 ✓' : (r.canPromptInstall ? '可直接一键安装到桌面' : '可在浏览器菜单点「添加到主屏幕」');
+  return `
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+      ${coreTag}
+      <span class="tag">${r.swControlled ? '离线引擎已接管' : (r.swRegistered ? '离线引擎已注册' : '待注册')}</span>
+    </div>
+    <div class="muted small">${optText} · ${persistText} · ${appText}</div>
+  `;
+}
+
 export function afterSettingsRender(rerender) {
   const bind = (id, evt, fn) => {
     const el = document.getElementById(id);
@@ -231,10 +281,63 @@ export function afterSettingsRender(rerender) {
     const info = document.getElementById('audioCacheInfo');
     if (info) info.textContent = `浏览器已离线缓存 ${cnt} 条高清语音片段`;
   });
+
+  getOfflineReadiness().then((r) => {
+    const box = document.getElementById('pwaStatusBox');
+    if (box) box.innerHTML = formatPwaStatusHtml(r);
+  });
 }
 
 export function handleSettingsAction(action, el, rerender) {
   switch (action) {
+    case 'copy-perm-url': {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(PERM_PWA_URL)
+          .then(() => toast('永久离线网址已复制 📋，请在手机系统浏览器打开', 'success', 3800))
+          .catch(() => toast(`请复制网址：${PERM_PWA_URL}`));
+      } else {
+        toast(`请复制网址：${PERM_PWA_URL}`);
+      }
+      return true;
+    }
+    case 'pwa-warm-cache': {
+      const prog = document.getElementById('pwaActionProg');
+      if (prog) prog.textContent = '正在校验并缓存整站离线资源…';
+      toast('开始补齐整站离线缓存…');
+      warmOfflineCache((p) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = `正在离线缓存整站文件：${p.done} / ${p.total}（失败 ${p.failed}）…`;
+      }).then((res) => {
+        const box = document.getElementById('pwaStatusBox');
+        if (box) box.innerHTML = formatPwaStatusHtml(res.readiness);
+        const elP = document.getElementById('pwaActionProg');
+        const msg = res.readiness.ready
+          ? `✅ 已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
+          : `缓存完成 ${res.done}/${res.total}（失败 ${res.failed}），请刷新页面后再试一次。`;
+        if (elP) elP.textContent = msg;
+        toast(res.readiness.ready ? '整站已完全离线缓存 ✅' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
+      }).catch((e) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = `离线缓存失败：${e.message}`;
+        toast(e.message, 'error', 4200);
+      });
+      return true;
+    }
+    case 'pwa-install': {
+      promptPwaInstall().then((res) => {
+        if (res.supported && res.outcome === 'accepted') {
+          toast('已添加到手机桌面 🎉，以后直接点桌面图标免电脑秒开！', 'success', 4500);
+          rerender();
+        } else if (res.supported) {
+          toast('已取消桌面安装');
+        } else {
+          const env = getEnvFlags();
+          if (env.isStandalone) toast('当前已是从桌面 App 模式打开 ✓', 'success');
+          else toast('请点浏览器右上角菜单（⋮）→「添加到主屏幕 / 安装应用」', 'success', 4500);
+        }
+      });
+      return true;
+    }
     case 'pick-voice': {
       const voiceId = el.dataset.voice;
       const accent = el.dataset.accent;
