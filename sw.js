@@ -4,20 +4,22 @@
 // - Best-effort precaches icons & scene images
 // - Instant cache-first boot for navigation, built-in datasets & TTS MP3
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v306';
+const APP_CACHE = 'vocab-pro-app-v307';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=306',
-  './dist/app.bundle.js?v=306',
+  './css/app.css?v=307',
+  './dist/app.bundle.js?v=307',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
   './data/oral_data.js',
-  './data/scene_data.js'
+  './data/scene_data.js',
+  './data/vocab_enrich.js?v=307',
+  './data/cet6_clusters.js?v=307'
 ];
 
 const OPTIONAL_ASSETS = [
@@ -110,27 +112,28 @@ self.addEventListener('fetch', (e) => {
 
   if (url.origin !== self.location.origin) return;
 
-  // Instant Cache-First navigation boot with background network refresh
+  // Network-First (2.5s timeout) for navigation so updates roll out automatically on mobile!
   if (req.mode === 'navigate') {
-    e.respondWith(
-      caches.open(APP_CACHE).then(async (cache) => {
+    e.respondWith((async () => {
+      const cache = await caches.open(APP_CACHE);
+      const netFetch = fetch(req).then((res) => {
+        if (res && res.ok) cache.put('./index.html', res.clone()).catch(() => {});
+        return res;
+      });
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('nav-timeout')), 2500));
+      try {
+        return await Promise.race([netFetch, timeout]);
+      } catch (err) {
         const hit =
           (await cache.match(req, { ignoreSearch: true })) ||
           (await cache.match('./index.html', { ignoreSearch: true })) ||
           (await cache.match('./', { ignoreSearch: true }));
-        const netPromise = fetch(req).then((res) => {
-          if (res && res.ok) cache.put('./index.html', res.clone()).catch(() => {});
-          return res;
-        }).catch(() => null);
-
-        if (hit) {
-          e.waitUntil(netPromise);
-          return hit;
+        if (hit) return hit;
+        try { return await netFetch; } catch (e2) {
+          return new Response('Offline', { status: 503, statusText: 'Offline' });
         }
-        const netRes = await netPromise;
-        return netRes || new Response('Offline', { status: 503, statusText: 'Offline' });
-      })
-    );
+      }
+    })());
     return;
   }
 

@@ -829,6 +829,7 @@ function defaultSettings() {
     ttsLang: 'en-US',             // backward compat alias
     ttsRate: 0.95,
     autoSpeak: true,
+    cardSpeakTiming: 'before',    // 'before' | 'after' | 'manual'
     studyListMode: 'browse',      // 'browse' | 'inline' | 'dictation'
     wangluRate: 1,
     wangluGap: 1,
@@ -853,6 +854,7 @@ function defaultState() {
     customBooks: [],      // Imported user books only
     customWords: {},      // Imported user words only
     wordOverrides: {},    // User edits on built-in words: wid -> patch
+    customClusters: [],   // User-created similarity/contrast groups: { id, title, note, wordIds, createdAt, updatedAt }
     errorBooks: [],
     frequent: { words: {} },
     wangluGreen: {},
@@ -920,6 +922,7 @@ function migrateLegacyState(rawObj) {
     customBooks,
     customWords,
     wordOverrides: Object.assign({}, rawObj.wordOverrides || {}),
+    customClusters: Array.isArray(rawObj.customClusters) ? rawObj.customClusters.slice() : [],
     errorBooks: Array.isArray(rawObj.errorBooks) ? rawObj.errorBooks : [],
     frequent: rawObj.frequent && rawObj.frequent.words ? rawObj.frequent : { words: {} },
     wangluGreen: Object.assign({}, rawObj.wangluGreen || {}),
@@ -1007,14 +1010,106 @@ function getBook(bookId) {
   if (b) return b;
   return (getState().customBooks || []).find((x) => x.id === bookId) || null;
 }
+
+function isCleanTipStr(t) {
+  const s = String(t || '').trim();
+  return s.length >= 4 && /[\u4e00-\u9fff]/.test(s);
+}
 function getWord(wid) {
   if (!wid) return null;
   const st = getState();
   if (st.customWords[wid]) return st.customWords[wid];
   const base = getBuiltinWord(wid);
   if (!base) return null;
+  let result = base;
+  // Non-destructively layer curated root notes, collocations, word families & inflections
+  // for study books only (explicitly excluding wanglu listening & oral speaking).
+  const enrichMap = (typeof window !== 'undefined' && window.VOCAB_ENRICH) || null;
+  if (enrichMap && base.bookId !== 'wanglu' && base.bookId !== 'oral') {
+    const hl = String(base.headword || '').trim().toLowerCase();
+    const en = enrichMap[hl];
+    const cleanBaseTips = (base.tips || []).filter(isCleanTipStr);
+    const needTipClean = (base.tips || []).length !== cleanBaseTips.length;
+    if (en || needTipClean) {
+      const patched = {};
+      if (needTipClean) patched.tips = cleanBaseTips;
+      if (en) {
+        if ((!cleanBaseTips.length) && en.t) patched.tips = [en.t];
+        if ((!(base.collocations && base.collocations.length)) && en.c && en.c.length) patched.collocations = en.c;
+        if ((!(base.synonyms && base.synonyms.length)) && en.s && en.s.length) patched.synonyms = en.s;
+        if (en.f && en.f.length) patched.family = en.f;
+        if (en.e) patched.exchange = en.e;
+      }
+      if (Object.keys(patched).length) result = Object.assign({}, base, patched);
+    }
+  }
   const override = st.wordOverrides && st.wordOverrides[wid];
-  return override ? Object.assign({}, base, override) : base;
+  return override ? Object.assign({}, result, override) : result;
+}
+
+// ---------- User Custom Contrast / Similarity Clusters ----------
+function getCustomClusters() {
+  const st = getState();
+  if (!Array.isArray(st.customClusters)) st.customClusters = [];
+  return st.customClusters;
+}
+function createCustomCluster({ title, note = '', wordIds = [] }) {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return null;
+  const list = getCustomClusters();
+  const now = Date.now();
+  const uniqIds = Array.from(new Set((wordIds || []).filter(Boolean)));
+  const item = {
+    id: uid('ccl'),
+    title: cleanTitle,
+    note: String(note || '').trim(),
+    wordIds: uniqIds,
+    createdAt: now,
+    updatedAt: now
+  };
+  list.unshift(item);
+  save();
+  return item;
+}
+function updateCustomCluster(id, patch = {}) {
+  const list = getCustomClusters();
+  const item = list.find((c) => c.id === id);
+  if (!item) return false;
+  if (patch.title != null) item.title = String(patch.title).trim() || item.title;
+  if (patch.note != null) item.note = String(patch.note).trim();
+  if (Array.isArray(patch.wordIds)) item.wordIds = Array.from(new Set(patch.wordIds.filter(Boolean)));
+  item.updatedAt = Date.now();
+  save();
+  return true;
+}
+function deleteCustomCluster(id) {
+  const st = getState();
+  const before = getCustomClusters().length;
+  st.customClusters = getCustomClusters().filter((c) => c.id !== id);
+  if (st.customClusters.length !== before) { save(); return true; }
+  return false;
+}
+function addWordToCustomCluster(clusterId, wid) {
+  const item = getCustomClusters().find((c) => c.id === clusterId);
+  if (!item || !wid) return false;
+  if (!item.wordIds.includes(wid)) {
+    item.wordIds.push(wid);
+    item.updatedAt = Date.now();
+    save();
+  }
+  return true;
+}
+function removeWordFromCustomCluster(clusterId, wid) {
+  const item = getCustomClusters().find((c) => c.id === clusterId);
+  if (!item || !wid) return false;
+  const next = item.wordIds.filter((x) => x !== wid);
+  if (next.length !== item.wordIds.length) {
+    item.wordIds = next;
+    item.updatedAt = Date.now();
+    save();
+    return true;
+  }
+  return false;
 }
 function getBookWords(bookId) {
   const b = getBook(bookId);
@@ -1577,6 +1672,7 @@ function exportSyncObject(sceneSyncObj = null) {
     answerAliases: st.answerAliases,
     answerEn: st.answerEn,
     wordOverrides: st.wordOverrides,
+    customClusters: st.customClusters,
     customBooks: st.customBooks,
     customWords: st.customWords,
     srs: st.srs,
@@ -1664,6 +1760,34 @@ function mergeSyncObject(remote) {
   }
   if (remote.wangluGreen) Object.assign(st.wangluGreen, remote.wangluGreen);
   if (remote.wordOverrides) Object.assign(st.wordOverrides, remote.wordOverrides);
+  if (Array.isArray(remote.customClusters)) {
+    const localList = getCustomClusters();
+    const byId = new Map(localList.map((c) => [c.id, c]));
+    remote.customClusters.forEach((rc) => {
+      if (!rc || !rc.id) return;
+      const lc = byId.get(rc.id);
+      if (!lc) {
+        const copy = {
+          id: rc.id,
+          title: String(rc.title || ''),
+          note: String(rc.note || ''),
+          wordIds: Array.from(new Set(rc.wordIds || [])),
+          createdAt: Number(rc.createdAt) || Date.now(),
+          updatedAt: Number(rc.updatedAt) || Date.now()
+        };
+        localList.push(copy);
+        byId.set(copy.id, copy);
+      } else {
+        const unionIds = Array.from(new Set([...(lc.wordIds || []), ...(rc.wordIds || [])]));
+        if ((rc.updatedAt || 0) >= (lc.updatedAt || 0)) {
+          lc.title = String(rc.title || lc.title);
+          lc.note = String(rc.note != null ? rc.note : lc.note);
+          lc.updatedAt = Number(rc.updatedAt) || lc.updatedAt;
+        }
+        lc.wordIds = unionIds;
+      }
+    });
+  }
   if (remote.customWords) Object.assign(st.customWords, remote.customWords);
   if (Array.isArray(remote.customBooks)) {
     const have = new Set(st.customBooks.map((b) => b.id));
@@ -1740,6 +1864,12 @@ exports.isOwnerMode = isOwnerMode;
 exports.getVisibleBooks = getVisibleBooks;
 exports.getBook = getBook;
 exports.getWord = getWord;
+exports.getCustomClusters = getCustomClusters;
+exports.createCustomCluster = createCustomCluster;
+exports.updateCustomCluster = updateCustomCluster;
+exports.deleteCustomCluster = deleteCustomCluster;
+exports.addWordToCustomCluster = addWordToCustomCluster;
+exports.removeWordFromCustomCluster = removeWordFromCustomCluster;
 exports.getBookWords = getBookWords;
 exports.getUnitWords = getUnitWords;
 exports.unitNameOf = unitNameOf;
@@ -3278,18 +3408,20 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v306';
+const APP_CACHE_NAME = 'vocab-pro-app-v307';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=306',
-  './dist/app.bundle.js?v=306',
+  './css/app.css?v=307',
+  './dist/app.bundle.js?v=307',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
   './data/oral_data.js',
-  './data/scene_data.js'
+  './data/scene_data.js',
+  './data/vocab_enrich.js?v=307',
+  './data/cet6_clusters.js?v=307'
 ];
 const OPTIONAL_OFFLINE_ASSETS = [
   './icons/icon-180.png',
@@ -3598,10 +3730,22 @@ function renderWordDetails(w) {
     h += '</div>';
   }
   if (w.collocations && w.collocations.length) {
-    h += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
+    h += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => {
+      const m = String(c).match(/^([a-zA-Z0-9'\-\s\.\/~]+)/);
+      const enPart = m && m[1] ? m[1].replace(/~/g, w.headword || '').trim() : '';
+      const btn = enPart && /[a-zA-Z]{2,}/.test(enPart) ? speakTextBtn(enPart, 'btn-xs', '朗读词组') : '';
+      return `<li><div class="example-row"><span>${esc(c)}</span>${btn}</div></li>`;
+    }).join('')}</ul></div>`;
   }
-  if (w.tips && w.tips.length) {
-    h += `<div class="detail-block"><div class="detail-label">💡 助记小提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+  const cleanTips = (w.tips || []).filter((t) => String(t || '').trim().length >= 3);
+  if (cleanTips.length) {
+    h += `<div class="detail-block"><div class="detail-label">💡 词根 / 助记注释</div><ul class="plain-list">${cleanTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+  }
+  if (w.family && w.family.length) {
+    h += `<div class="detail-block"><div class="detail-label">🌳 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${esc(item)}</span>`).join('')}</div></div>`;
+  }
+  if (w.exchange) {
+    h += `<div class="detail-block"><div class="detail-label">🔤 词形变化</div><div class="muted small">${esc(w.exchange)}</div></div>`;
   }
   if (w.synonyms && w.synonyms.length) {
     h += `<div class="detail-block"><div class="detail-label">🔁 同义词</div><div class="chips">${w.synonyms.map((sy) => `<span class="chip chip-sm">${esc(sy)}</span>`).join('')}</div></div>`;
@@ -4149,13 +4293,14 @@ exports.confirmDeleteBook = confirmDeleteBook;
 //   Hide EN / Hide ZH toggles, Slow/Normal speed, Shadowing pause gap
 // - Word Detail & Working Edit Modal (saves overrides for built-in words!)
 // ============================================================
-const { getState, getVisibleBooks, getBook, getBookWords, getUnitWords, getWord, setSettings, markMastered, toggleFrequent, toggleImportant, isWangluGreen, toggleWangluGreen, clearWangluGreen, evaluateEn, evaluateAnswer, isCorrect, updateWord } = __req("src/core/store.js");
+const { getState, getAllBooks, getVisibleBooks, getBook, getBookWords, getUnitWords, getWord, setSettings, markMastered, toggleFrequent, toggleImportant, isWangluGreen, toggleWangluGreen, clearWangluGreen, evaluateEn, evaluateAnswer, isCorrect, updateWord, getCustomClusters, createCustomCluster, updateCustomCluster, deleteCustomCluster, addWordToCustomCluster, removeWordFromCustomCluster } = __req("src/core/store.js");
 const { ORAL_PLAN } = __req("src/core/catalog.js");
 const { stageLabel } = __req("src/core/srs.js");
 const { speakWord, speak, stopSpeech, preloadItems, cacheWordsNeuralAudio } = __req("src/core/speech.js");
 const { esc, debounce } = __req("src/core/utils.js");
 const { examBadge, posBadge, speakBtn, meaningPreview, renderWordDetails, modal, closeModal, confirmBox, toast } = __req("src/ui/components.js");
 const PAGE_SIZE = 180;
+const CLUSTER_PAGE_SIZE = 24;
 
 const browseState = {
   key: '',
@@ -4165,10 +4310,20 @@ const browseState = {
   oralHideZh: false
 };
 
+const clusterState = {
+  bookId: '',
+  tab: 'lookalike', // 'lookalike' | 'synonym' | 'antonym' | 'custom'
+  query: '',
+  page: 0
+};
+
 const cardState = {
   index: 0,
   flipped: false,
-  practiceDir: 'zh2en'
+  practiceDir: 'zh2en',
+  spokenIdx: -1,
+  customWordIds: null,
+  scopeLabel: ''
 };
 
 let currentBrowseIds = [];
@@ -4192,12 +4347,19 @@ const player = {
   playing: false,
   paused: false,
   loop: false,
+  rangeStart: 0, // 1-based inclusive (0 = full list)
+  rangeEnd: 0,   // 1-based inclusive (0 = full list)
   token: 0,
   gapTimer: null
 };
-function resetStudyCard() {
+function resetStudyCard(keepCluster = false) {
   cardState.index = 0;
   cardState.flipped = false;
+  cardState.spokenIdx = -1;
+  if (!keepCluster) {
+    cardState.customWordIds = null;
+    cardState.scopeLabel = '';
+  }
 }
 function stopContinuousPlayer() {
   player.playing = false;
@@ -4218,10 +4380,20 @@ function getCurrentBook() {
 }
 
 function getCurrentWords() {
+  if (cardState.customWordIds && cardState.customWordIds.length) {
+    return cardState.customWordIds.map((id) => getWord(id)).filter(Boolean);
+  }
   if (!currentStudyBookId) return [];
   return currentStudyUnitId
     ? getUnitWords(currentStudyBookId, currentStudyUnitId)
     : getBookWords(currentStudyBookId);
+}
+
+function activeRangeBounds(totalLen) {
+  if (totalLen <= 0) return { startIdx: 0, endIdx: 0 };
+  const rs = player.rangeStart > 0 ? Math.max(1, Math.min(totalLen, player.rangeStart)) - 1 : 0;
+  const re = player.rangeEnd > 0 ? Math.max(1, Math.min(totalLen, player.rangeEnd)) - 1 : totalLen - 1;
+  return rs <= re ? { startIdx: rs, endIdx: re } : { startIdx: re, endIdx: rs };
 }
 
 // ---------- Continuous Studio Playback (Wanglu & Oral) ----------
@@ -4266,18 +4438,20 @@ function playStep(idx, rep = 0) {
   const ids = player.ids;
   if (!ids.length) { stopContinuousPlayer(); return; }
 
-  if (idx >= ids.length) {
+  const bounds = activeRangeBounds(ids.length);
+  if (idx < bounds.startIdx) idx = bounds.startIdx;
+  if (idx > bounds.endIdx) {
     if (player.loop) {
-      idx = 0;
+      idx = bounds.startIdx;
       rep = 0;
     } else {
       player.playing = false;
       player.paused = false;
-      player.idx = 0;
+      player.idx = bounds.startIdx;
       player.repeatDone = 0;
       renderFloatingPlayer();
       updatePlayerInlineUI();
-      toast('本单元播放完毕 ✓', 'success');
+      toast(player.rangeStart > 0 || player.rangeEnd > 0 ? '区间播放完毕 ✓' : '本单元播放完毕 ✓', 'success');
       return;
     }
   }
@@ -4399,11 +4573,152 @@ function stepContinuousPlayer(delta) {
     if (w) speakWord(w);
   }
 }
+function startPlayerFromIndex(zeroBasedIdx, mode) {
+  const ids = currentBrowseIds.slice();
+  if (!ids.length) { toast('当前单元没有内容', 'error'); return; }
+  const lp = document.getElementById('studioLoop');
+  if (lp) player.loop = !!lp.checked;
+  player.mode = mode || player.mode || (getCurrentBook()?.kind === 'oral' ? 'oral' : 'wanglu');
+  player.ids = ids;
+  const target = Math.max(0, Math.min(ids.length - 1, Number(zeroBasedIdx) || 0));
+  player.idx = target;
+  player.paused = false;
+  player.playing = true;
+  if (player.gapTimer) { clearTimeout(player.gapTimer); player.gapTimer = null; }
+  player.token++;
+  stopSpeech();
+  playStep(target, 0);
+}
+function jumpContinuousPlayer(delta) {
+  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  if (!ids.length) return;
+  const next = Math.max(0, Math.min(ids.length - 1, (player.idx || 0) + delta));
+  seekContinuousPlayer(next + 1);
+  toast(`已跳到第 ${next + 1} / ${ids.length} 词`);
+}
+function setPlayerRange(startOneBased, endOneBased) {
+  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  const total = Math.max(1, ids.length);
+  const s = Math.max(1, Math.min(total, Number(startOneBased) || 1));
+  const e = Math.max(1, Math.min(total, Number(endOneBased) || total));
+  player.rangeStart = Math.min(s, e);
+  player.rangeEnd = Math.max(s, e);
+  player.loop = true;
+  const lp = document.getElementById('studioLoop');
+  if (lp) lp.checked = true;
+  renderFloatingPlayer();
+  updatePlayerInlineUI();
+  toast(`已设区间循环：第 ${player.rangeStart} ~ ${player.rangeEnd} 词 🔁`, 'success');
+}
+function clearPlayerRange() {
+  player.rangeStart = 0;
+  player.rangeEnd = 0;
+  renderFloatingPlayer();
+  updatePlayerInlineUI();
+  toast('已清除区间，恢复整单元顺序');
+}
+function locateCurrentPlayerRow(rerender) {
+  const ids = player.ids.length ? player.ids : currentBrowseIds;
+  if (!ids.length) return;
+  const idx = Math.max(0, Math.min(ids.length - 1, player.idx || 0));
+  const wid = ids[idx];
+  let row = document.querySelector(`#wordList .word-row[data-wid="${CSS.escape(wid)}"]`);
+  if (!row && rerender) {
+    browseState.query = '';
+    browseState.page = Math.floor(idx / PAGE_SIZE);
+    rerender();
+    row = document.querySelector(`#wordList .word-row[data-wid="${CSS.escape(wid)}"]`);
+  }
+  if (row) {
+    document.querySelectorAll('#wordList .word-row.row-active').forEach((r) => r.classList.remove('row-active'));
+    row.classList.add('row-active');
+    try { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+  }
+}
+function openJumpRangeModal(rerender) {
+  const ids = player.ids.length ? player.ids : currentBrowseIds;
+  if (!ids.length) { toast('当前单元没有单词', 'error'); return; }
+  const total = ids.length;
+  const curPos = Math.min(total, (player.idx || 0) + 1);
+  const back20 = Math.max(1, curPos - 20);
+  const curEnd = player.rangeEnd > 0 ? Math.min(total, player.rangeEnd) : total;
+  const curStart = player.rangeStart > 0 ? Math.min(total, player.rangeStart) : 1;
+
+  const ov = modal(`
+    <div class="modal-head">
+      <h3>🎯 快捷跳词 / 区间循环（共 ${total} 词）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>一键快捷跳转</label>
+        <div class="btn-row tight">
+          <button class="btn btn-sm btn-soft" type="button" id="jpStart">⏮ 回到第 1 词</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpBack20">⏪ 往前 20 词 (→#${back20})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpFirst20">🔁 循环前 20 词 (1–${Math.min(20, total)})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpRound20">🔁 本组 20 词 (${back20}–${curPos})</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>直接跳到指定序号（当前在第 <b>${curPos}</b> 词）</label>
+        <div class="btn-row tight">
+          <input class="input" id="jpIndex" type="number" min="1" max="${total}" value="${curPos}" inputmode="numeric" style="flex:1">
+          <button class="btn btn-primary" type="button" id="jpGoBtn">▶ 立刻从此词播</button>
+        </div>
+      </div>
+
+      <div class="form-group" style="padding-top:12px;border-top:1px solid var(--border)">
+        <label>A–B 区间循环播放（适合反复磨耳朵）</label>
+        <div class="btn-row tight">
+          <input class="input" id="jpRangeS" type="number" min="1" max="${total}" value="${curStart}" inputmode="numeric" placeholder="开始" style="width:92px">
+          <span class="muted">～</span>
+          <input class="input" id="jpRangeE" type="number" min="1" max="${total}" value="${curEnd}" inputmode="numeric" placeholder="结束" style="width:92px">
+          <button class="btn btn-primary" type="button" id="jpRangeBtn">启用区间</button>
+          <button class="btn" type="button" id="jpClearRange">清除</button>
+        </div>
+      </div>
+    </div>
+  `);
+  if (!ov) return;
+  const playAt = (oneBased) => {
+    closeModal();
+    startPlayerFromIndex(Math.max(0, Math.min(total - 1, oneBased - 1)));
+    locateCurrentPlayerRow(rerender);
+  };
+  ov.querySelector('#jpStart')?.addEventListener('click', () => playAt(1));
+  ov.querySelector('#jpBack20')?.addEventListener('click', () => playAt(back20));
+  ov.querySelector('#jpFirst20')?.addEventListener('click', () => {
+    setPlayerRange(1, Math.min(20, total));
+    playAt(1);
+  });
+  ov.querySelector('#jpRound20')?.addEventListener('click', () => {
+    setPlayerRange(back20, curPos);
+    playAt(back20);
+  });
+  ov.querySelector('#jpGoBtn')?.addEventListener('click', () => {
+    const n = parseInt(ov.querySelector('#jpIndex')?.value || '1', 10) || 1;
+    playAt(n);
+  });
+  ov.querySelector('#jpRangeBtn')?.addEventListener('click', () => {
+    const s = parseInt(ov.querySelector('#jpRangeS')?.value || '1', 10) || 1;
+    const e = parseInt(ov.querySelector('#jpRangeE')?.value || String(total), 10) || total;
+    setPlayerRange(s, e);
+    playAt(Math.min(s, e));
+  });
+  ov.querySelector('#jpClearRange')?.addEventListener('click', () => {
+    clearPlayerRange();
+    closeModal();
+  });
+}
 function updatePlayerInlineUI() {
   const prog = document.getElementById('studioProgress');
   const sl = document.getElementById('studioSeek');
   const lb = document.getElementById('studioSeekLabel');
+  const rangeBadge = document.getElementById('studioRangeBadge');
   const ids = player.ids.length ? player.ids : currentBrowseIds;
+  const hasRange = player.rangeStart > 0 || player.rangeEnd > 0;
+  const bounds = activeRangeBounds(ids.length);
 
   if (sl) {
     const total = Math.max(1, ids.length);
@@ -4416,37 +4731,69 @@ function updatePlayerInlineUI() {
     const isBlind = player.mode === 'wanglu' && !!getState().settings.wangluBlind;
     lb.textContent = `第 ${i + 1} / ${ids.length}${w && !isBlind ? `：${w.headword}` : ''}`;
   }
+  if (rangeBadge) {
+    rangeBadge.textContent = hasRange ? `区间 ${bounds.startIdx + 1}–${bounds.endIdx + 1}` : '';
+    rangeBadge.style.display = hasRange ? '' : 'none';
+  }
   if (prog) {
-    if (player.playing) prog.textContent = `朗读中 ${player.idx + 1} / ${player.ids.length}${player.loop ? ' · 循环' : ''}（空格暂停）`;
-    else if (player.paused) prog.textContent = `已暂停 ${player.idx + 1} / ${player.ids.length}（空格继续）`;
-    else prog.textContent = '准备就绪（按 ▶ 或空格开始）';
+    const rTxt = hasRange ? ` · 区间${bounds.startIdx + 1}-${bounds.endIdx + 1}` : '';
+    if (player.playing) prog.textContent = `朗读中 ${player.idx + 1} / ${player.ids.length}${rTxt}${player.loop ? ' · 循环' : ''}`;
+    else if (player.paused) prog.textContent = `已暂停 ${player.idx + 1} / ${player.ids.length}${rTxt}`;
+    else prog.textContent = `准备就绪${rTxt}`;
   }
 }
 function renderFloatingPlayer() {
   const root = document.getElementById('floatingRoot');
   if (!root) return;
   const hasWordList = !!document.getElementById('wordList');
-  const show = hasWordList && (player.playing || player.paused) && player.ids.length > 0;
+  const book = getCurrentBook();
+  const isWangluBook = !!(book && book.kind === 'listening');
+  const isOralBook = !!(book && book.kind === 'oral');
+  const ids = player.ids.length ? player.ids : currentBrowseIds;
+  const active = player.playing || player.paused;
+  const show = hasWordList && ids.length > 0 && (active || isWangluBook || isOralBook);
   if (!show) {
     root.innerHTML = '';
     return;
   }
-  const idx = Math.min(player.idx, player.ids.length - 1);
-  const w = getWord(player.ids[idx]);
-  const isWanglu = player.mode === 'wanglu';
+  const idx = Math.min(Math.max(0, player.idx || 0), ids.length - 1);
+  const w = getWord(ids[idx]);
+  const isWanglu = isWangluBook || player.mode === 'wanglu';
   const isGreen = !!(w && isWanglu && isWangluGreen(w.id));
   const isBlind = isWanglu && !!getState().settings.wangluBlind;
+  const hasRange = player.rangeStart > 0 || player.rangeEnd > 0;
+  const bounds = activeRangeBounds(ids.length);
 
   root.innerHTML = `
     <div class="floating-player" id="floatingPlayer">
-      <button class="fp-btn primary" type="button" data-action="studio-toggle">${player.playing ? '⏸ 暂停' : '▶ 继续'}</button>
-      <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">⏮</button>
-      <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">⏭</button>
-      ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="快捷键 G">${isGreen ? '🟢 已绿' : '⚪ 标绿'}</button>` : ''}
-      <span class="fp-txt">${idx + 1}/${player.ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ' (盲听中)'}</span>
-      <button class="fp-btn" type="button" data-action="studio-stop">⏹</button>
+      <div class="fp-row">
+        <button class="fp-btn primary" type="button" data-action="studio-toggle">${player.playing ? '⏸' : '▶'}</button>
+        <button class="fp-btn" type="button" data-action="studio-home" title="回到第 1 词">⏮</button>
+        <button class="fp-btn" type="button" data-action="studio-back20" title="往前 20 词">-20</button>
+        <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">‹</button>
+        <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">›</button>
+        <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">#跳词</button>
+        ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)">${isGreen ? '🟢' : '⚪'}</button>` : ''}
+        <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">🎯</button>
+        ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">⏹</button>` : ''}
+      </div>
+      <div class="fp-row fp-seek-row">
+        <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
+        <span class="fp-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` 🔁${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
+      </div>
     </div>
   `;
+
+  const fpSeek = document.getElementById('fpSeek');
+  if (fpSeek) {
+    fpSeek.addEventListener('input', () => {
+      const i = Math.max(0, Math.min(ids.length - 1, (Number(fpSeek.value) || 1) - 1));
+      const tw = getWord(ids[i]);
+      const lb = document.getElementById('fpSeekLabel');
+      if (lb) lb.textContent = `${i + 1}/${ids.length}${tw && !isBlind ? ` ${tw.headword}` : ''}`;
+    });
+    fpSeek.addEventListener('change', () => seekContinuousPlayer(fpSeek.value));
+  }
 }
 
 // In-place green mark toggle (NO full-page re-render, ZERO scroll jump!)
@@ -4475,9 +4822,15 @@ function toggleWangluGreenInPlace(wid) {
 function renderStudy(params = {}) {
   const bookId = params.book || '';
   const unitId = params.unit || '';
-  const viewMode = params.mode || 'browse'; // 'browse' | 'card'
+  const viewMode = params.mode || 'browse'; // 'browse' | 'card' | 'clusters'
+  const isClusterCard = !!(params.cluster && viewMode === 'card' && cardState.customWordIds && cardState.customWordIds.length);
   currentStudyBookId = bookId;
   currentStudyUnitId = unitId;
+
+  if (!isClusterCard && (cardState.customWordIds && viewMode !== 'card')) {
+    cardState.customWordIds = null;
+    cardState.scopeLabel = '';
+  }
 
   if (!bookId) {
     stopContinuousPlayer();
@@ -4485,7 +4838,7 @@ function renderStudy(params = {}) {
     return `
       <div class="page-head">
         <h1>📖 学习工作台</h1>
-        <p class="muted">选择一本词库开始浏览、拼写跟打、卡片记忆、王陆连续听写或口语跟读。</p>
+        <p class="muted">选择一本词库开始浏览、拼写跟打、卡片记忆、相似词对比、王陆连续听写或口语跟读。</p>
       </div>
       <div class="book-grid">
         ${books.map((b) => `
@@ -4501,9 +4854,12 @@ function renderStudy(params = {}) {
   const book = getBook(bookId);
   if (!book) return '<div class="card empty-state">找不到指定词库。</div>';
 
-  const words = unitId ? getUnitWords(bookId, unitId) : getBookWords(bookId);
+  const words = isClusterCard
+    ? cardState.customWordIds.map((id) => getWord(id)).filter(Boolean)
+    : (unitId ? getUnitWords(bookId, unitId) : getBookWords(bookId));
   const st = getState();
   const listMode = st.settings.studyListMode || 'browse';
+  const supportsClusters = book.kind !== 'oral' && book.kind !== 'listening';
 
   let html = `
     <div class="page-head">
@@ -4511,14 +4867,16 @@ function renderStudy(params = {}) {
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <h1>${esc(book.name)}</h1>
           ${examBadge(book.examType)}
+          ${book.id === 'cet6' ? `<span class="tag tag-blue">${viewMode === 'clusters' ? '相似词对比版' : '原版单元版'}</span>` : ''}
         </div>
         <div class="btn-row tight">
           <button class="btn btn-sm" type="button" data-action="nav" data-to="books">← 返回词库</button>
           <div class="seg">
             <button class="seg-btn ${viewMode === 'browse' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="browse">列表模式</button>
             <button class="seg-btn ${viewMode === 'card' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="card">卡片模式</button>
+            ${supportsClusters ? `<button class="seg-btn ${viewMode === 'clusters' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="clusters">🧩 相似词对比</button>` : ''}
           </div>
-          ${book.kind !== 'oral' ? `
+          ${book.kind !== 'oral' && viewMode !== 'clusters' && !isClusterCard ? `
             <button class="btn btn-sm btn-primary" type="button" data-action="test-book-unit" data-book="${esc(bookId)}" data-unit="${esc(unitId)}">
               ${book.kind === 'listening' ? '🔊 听音写意测试' : (unitId ? '✓ 测试本单元' : '✓ 测试词库')}
             </button>
@@ -4527,6 +4885,22 @@ function renderStudy(params = {}) {
       </div>
     </div>
   `;
+
+  if (viewMode === 'clusters' && supportsClusters) {
+    stopContinuousPlayer();
+    return html + renderStudyClusters(book);
+  }
+
+  if (isClusterCard) {
+    stopContinuousPlayer();
+    html += `
+      <div class="btn-row" style="margin-bottom:10px;align-items:center">
+        <button class="btn btn-sm" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="" data-mode="clusters">← 返回对比词组</button>
+        <span class="tag tag-blue">当前练习：${esc(cardState.scopeLabel || '对比记忆组')}（${words.length} 词）</span>
+      </div>
+    `;
+    return html + renderStudyCard(book, words);
+  }
 
   // Oral 16-week plan selector vs standard unit chips
   if (book.id === 'oral') {
@@ -4639,9 +5013,14 @@ function renderWangluStudioPanel(st) {
       </div>
 
       <div class="studio-seek">
+        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">⏮ 开头</button>
+        <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
         <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
         <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
+        <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
+        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">🎯 跳词/区间</button>
       </div>
+      <div class="muted small" style="margin-top:6px">📱 手机提示：下滑后底部常驻悬浮控制条，不用翻回顶部也能随时 <b>⏮ 开头 / -20 / 拖进度条 / #跳词 / 区间循环</b>，或点任意单词右侧的 <b>▶</b> 直接从该词开播。</div>
     </div>
   `;
 }
@@ -4727,6 +5106,9 @@ function renderStudyList(book, words, unitId, listMode) {
 
   html += '<div class="word-list" id="wordList">';
   let lastGroup = null;
+  const idToListIdx = new Map();
+  currentBrowseIds.forEach((id, i) => idToListIdx.set(id, i));
+
   shown.forEach((w) => {
     if (typeof w.group === 'number' && w.group !== lastGroup) {
       html += `<div class="group-header">词群 ${w.group + 1}</div>`;
@@ -4734,13 +5116,18 @@ function renderStudyList(book, words, unitId, listMode) {
     }
     const mastered = !!st.mastered[w.id];
     const green = isListening && isWangluGreen(w.id);
+    const listIdx = idToListIdx.has(w.id) ? idToListIdx.get(w.id) : 0;
 
     if (!isOral && listMode === 'dictation') {
       const zh = (w.senses || []).map((s) => s.meaning).filter(Boolean).join('；');
       html += `
         <div class="word-row typing-row ${green ? 'row-green' : ''}" data-wid="${esc(w.id)}">
-          <div class="word-row-main"><span class="word-mean" style="white-space:normal;max-width:none;font-weight:600;color:var(--text)">${esc(zh)}</span></div>
+          <div class="word-row-main">
+            ${isListening ? `<span class="row-num">#${listIdx + 1}</span>` : ''}
+            <span class="word-mean" style="white-space:normal;max-width:none;font-weight:600;color:var(--text)">${esc(zh)}</span>
+          </div>
           <div class="typing-side">
+            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">▶</button>` : ''}
             ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}">${green ? '🟢' : '⚪'}</button>` : ''}
             ${speakBtn(w.id)}
             <input class="input typing-in" data-wid="${esc(w.id)}" placeholder="根据中文默写英文，回车检查" autocomplete="off" spellcheck="false">
@@ -4753,6 +5140,7 @@ function renderStudyList(book, words, unitId, listMode) {
       html += `
         <div class="word-row ${green ? 'row-green' : ''}" data-action="${isOral ? 'speak' : 'word-detail'}" data-wid="${esc(w.id)}">
           <div class="word-row-main">
+            ${isListening ? `<span class="row-num">#${listIdx + 1}</span>` : ''}
             <span class="word-h ${blind || (isOral && browseState.oralHideEn) ? 'blind' : ''}">${esc(w.headword)}</span>
             ${w.phonetic && !blind ? `<span class="phonetic">${esc(w.phonetic)}</span>` : ''}
             ${!blind ? posBadge(w.pos) : ''}
@@ -4761,6 +5149,7 @@ function renderStudyList(book, words, unitId, listMode) {
           <div class="word-row-side">
             ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
             ${isOral ? `<button class="icon-btn" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握">${mastered ? '✅' : '☑️'}</button>` : ''}
+            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">▶</button>` : ''}
             ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)">${green ? '🟢' : '⚪'}</button>` : ''}
             ${!isOral && listMode === 'inline' ? `<input class="input row-type-in" data-wid="${esc(w.id)}" placeholder="跟打一遍" autocomplete="off" spellcheck="false"><span class="row-type-fb" data-rid="${esc(w.id)}"></span>` : ''}
             ${speakBtn(w.id)}
@@ -4786,11 +5175,405 @@ function renderStudyList(book, words, unitId, listMode) {
   return html;
 }
 
+function getBuiltinClustersByType(type) {
+  const data = (typeof window !== 'undefined' && window.CET6_CLUSTERS) || null;
+  if (!data) return [];
+  const arr = data[type];
+  return Array.isArray(arr) ? arr : [];
+}
+
+function getClusterObject(clusterId, clusterType) {
+  if (clusterType === 'custom') {
+    return getCustomClusters().find((c) => c.id === clusterId) || null;
+  }
+  return getBuiltinClustersByType(clusterType).find((c) => c.id === clusterId) || null;
+}
+function setClusterTab(tab) {
+  clusterState.tab = tab;
+  clusterState.page = 0;
+  clusterState.query = '';
+}
+function setClusterPage(p) {
+  clusterState.page = Math.max(0, Number(p) || 0);
+}
+function startClusterCards(clusterId, clusterType, navigate) {
+  const cl = getClusterObject(clusterId, clusterType);
+  if (!cl || !cl.wordIds || !cl.wordIds.length) {
+    toast('该对比组暂无单词', 'error');
+    return;
+  }
+  cardState.customWordIds = cl.wordIds.slice();
+  cardState.scopeLabel = cl.title;
+  cardState.index = 0;
+  cardState.flipped = false;
+  cardState.spokenIdx = -1;
+  navigate('study', { book: currentStudyBookId || 'cet6', mode: 'card', cluster: 1 });
+}
+function startClusterQuiz(clusterId, clusterType, buildQuizFn, navigate) {
+  const cl = getClusterObject(clusterId, clusterType);
+  if (!cl || !cl.wordIds || !cl.wordIds.length) {
+    toast('该对比组暂无单词', 'error');
+    return;
+  }
+  const words = cl.wordIds.map((id) => getWord(id)).filter(Boolean);
+  if (!words.length) { toast('无法加载该组单词', 'error'); return; }
+  buildQuizFn(words, {
+    preset: 'custom-cluster',
+    shuffle: true,
+    count: 'all',
+    showPhonetic: true,
+    scopeLabel: `对比组：${cl.title}`
+  }, navigate);
+}
+
+function renderStudyClusters(book) {
+  const isCet6 = book.id === 'cet6';
+  if (clusterState.bookId !== book.id) {
+    clusterState.bookId = book.id;
+    clusterState.tab = isCet6 ? 'lookalike' : 'custom';
+    clusterState.query = '';
+    clusterState.page = 0;
+  }
+  if (!isCet6 && clusterState.tab !== 'custom') clusterState.tab = 'custom';
+
+  const st = getState();
+  const tab = clusterState.tab;
+  const lookList = isCet6 ? getBuiltinClustersByType('lookalike') : [];
+  const synList = isCet6 ? getBuiltinClustersByType('synonym') : [];
+  const antList = isCet6 ? getBuiltinClustersByType('antonym') : [];
+  const customList = getCustomClusters();
+
+  let sourceList = customList;
+  if (tab === 'lookalike') sourceList = lookList;
+  else if (tab === 'synonym') sourceList = synList;
+  else if (tab === 'antonym') sourceList = antList;
+
+  const kw = clusterState.query.trim().toLowerCase();
+  const filtered = kw
+    ? sourceList.filter((cl) => {
+        if (`${cl.title} ${cl.note || ''}`.toLowerCase().includes(kw)) return true;
+        return (cl.wordIds || []).some((id) => {
+          const w = getWord(id);
+          if (!w) return false;
+          const zh = (w.senses || []).map((s) => s.meaning || '').join(' ');
+          return `${w.headword} ${zh}`.toLowerCase().includes(kw);
+        });
+      })
+    : sourceList;
+
+  const pages = Math.max(1, Math.ceil(filtered.length / CLUSTER_PAGE_SIZE));
+  if (clusterState.page >= pages) clusterState.page = pages - 1;
+  const start = clusterState.page * CLUSTER_PAGE_SIZE;
+  const shown = filtered.slice(start, start + CLUSTER_PAGE_SIZE);
+
+  const badgeLabel = tab === 'lookalike' ? '形近 / 同根'
+    : (tab === 'synonym' ? '近义替换' : (tab === 'antonym' ? '反义对立' : '我的自建组'));
+  const badgeCls = tab === 'lookalike' ? 'tag-blue'
+    : (tab === 'synonym' ? 'tag-green' : (tab === 'antonym' ? 'tag-amber' : 'tag-blue'));
+
+  let html = `
+    <div class="card" style="margin-bottom:14px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div>
+          <strong>${isCet6 ? '🧩 六级词汇闪过 · 相似词对比记忆版（仅取本书 5,356 词）' : '⭐ 我的自定义相似词对比组'}</strong>
+          <div class="muted small" style="margin-top:4px">
+            ${isCet6
+              ? '把长相相似、同词根、意思相近或相反的六级词放在一起串联记忆；随时可点顶部「列表模式」切回原书单元顺序。'
+              : '可将易混单词自由打包成对比记忆组；六级词库已内置 AI 整理的 540+ 组形近 / 近义 / 反义对比词。'}
+          </div>
+        </div>
+        <div class="btn-row tight">
+          ${!isCet6 ? `<button class="btn btn-sm btn-soft" type="button" data-action="study-mode" data-book="cet6" data-unit="" data-mode="clusters">查看六级 AI 对比版 →</button>` : ''}
+          <button class="btn btn-sm btn-primary" type="button" data-action="cluster-create">＋ 新建我的对比组</button>
+        </div>
+      </div>
+
+      <div class="chip-row" style="margin-bottom:4px">
+        ${isCet6 ? `
+          <button class="chip ${tab === 'lookalike' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="lookalike">🔤 形近/同根易混 (${lookList.length})</button>
+          <button class="chip ${tab === 'synonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="synonym">≈ 近义词群 (${synList.length})</button>
+          <button class="chip ${tab === 'antonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="antonym">⇄ 反义词组 (${antList.length})</button>
+        ` : ''}
+        <button class="chip ${tab === 'custom' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="custom">⭐ 我的对比组 (${customList.length})</button>
+      </div>
+    </div>
+
+    <div class="study-toolbar">
+      <input type="search" id="clusterSearch" class="input search-input" placeholder="搜索组名、辨析说明、英文单词或中文释义…" value="${esc(clusterState.query)}">
+      <span class="muted small">${kw ? `匹配 ${filtered.length} / ` : ''}${sourceList.length} 组</span>
+    </div>
+  `;
+
+  if (!shown.length) {
+    html += `
+      <div class="card empty-state">
+        <div style="font-weight:700;margin-bottom:6px">${tab === 'custom' && !kw ? '还没有自建对比组' : '没有找到匹配的词组'}</div>
+        <div class="muted small">${tab === 'custom' && !kw ? '点击上方「＋ 新建我的对比组」，或在任意单词详情弹窗里点「🧩 加入对比组」即可随手归类！' : '试试换个关键词，或切换上面的分类标签。'}</div>
+      </div>
+    `;
+    return html;
+  }
+
+  html += '<div class="cluster-grid">';
+  shown.forEach((cl) => {
+    const memberWords = (cl.wordIds || []).map((id) => getWord(id)).filter(Boolean);
+    html += `
+      <div class="card cluster-card">
+        <div class="cluster-head">
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="tag ${badgeCls}">${badgeLabel}</span>
+              <strong class="cluster-title">${esc(cl.title)}</strong>
+              <span class="muted small">${memberWords.length} 词</span>
+            </div>
+            ${cl.note ? `<div class="cluster-note">${esc(cl.note)}</div>` : ''}
+          </div>
+          <div class="btn-row tight">
+            <button class="btn btn-xs btn-soft" type="button" data-action="cluster-cards" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">🎴 卡片记本组</button>
+            <button class="btn btn-xs btn-primary" type="button" data-action="cluster-quiz" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">✓ 测试本组</button>
+            ${tab === 'custom' ? `
+              <button class="btn btn-xs" type="button" data-action="cluster-edit" data-cid="${esc(cl.id)}">编辑</button>
+              <button class="btn btn-xs btn-danger" type="button" data-action="cluster-delete" data-cid="${esc(cl.id)}">删</button>
+            ` : ''}
+          </div>
+        </div>
+        <div class="cluster-words">
+          ${memberWords.map((w) => {
+            const mastered = !!st.mastered[w.id];
+            return `
+              <div class="cluster-word-item" data-action="word-detail" data-wid="${esc(w.id)}">
+                <div class="cluster-word-main">
+                  <span class="word-h">${esc(w.headword)}</span>
+                  ${w.phonetic ? `<span class="phonetic small">${esc(w.phonetic)}</span>` : ''}
+                  ${posBadge(w.pos)}
+                  <span class="muted small">${meaningPreview(w, 34)}</span>
+                </div>
+                <div class="cluster-word-side">
+                  ${mastered ? '<span class="tag tag-green" style="font-size:11px">已掌握</span>' : ''}
+                  ${speakBtn(w.id, 'btn-xs')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  });
+  html += '</div>';
+
+  if (pages > 1) {
+    html += `
+      <div class="pager">
+        <button class="btn btn-sm" type="button" data-action="cluster-page" data-page="${clusterState.page - 1}" ${clusterState.page <= 0 ? 'disabled' : ''}>← 上一页</button>
+        <span class="muted small">第 ${clusterState.page + 1} / ${pages} 页</span>
+        <button class="btn btn-sm" type="button" data-action="cluster-page" data-page="${clusterState.page + 1}" ${clusterState.page >= pages - 1 ? 'disabled' : ''}>下一页 →</button>
+      </div>
+    `;
+  }
+  return html;
+}
+
+function searchAllVocabWords(query, limit = 16) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
+  const books = getAllBooks().filter((b) => b.kind !== 'oral');
+  const seen = new Set();
+  const hits = [];
+  for (const b of books) {
+    for (const id of b.wordIds) {
+      if (seen.has(id)) continue;
+      const w = getWord(id);
+      if (!w) continue;
+      const hw = (w.headword || '').toLowerCase();
+      const zh = (w.senses || []).map((s) => s.meaning || '').join(' ').toLowerCase();
+      if (hw.includes(q) || zh.includes(q)) {
+        seen.add(id);
+        hits.push({ w, bookName: b.name, rank: hw === q ? 0 : (hw.startsWith(q) ? 1 : 2) });
+      }
+      if (hits.length >= 120) break;
+    }
+    if (hits.length >= 120) break;
+  }
+  hits.sort((a, b) => a.rank - b.rank || a.w.headword.length - b.w.headword.length);
+  return hits.slice(0, limit);
+}
+function openCreateClusterModal(initialWordIds = [], rerender) {
+  openClusterEditorModal(null, initialWordIds, rerender);
+}
+function openEditClusterModal(clusterId, rerender) {
+  const cl = getCustomClusters().find((c) => c.id === clusterId);
+  if (!cl) return;
+  openClusterEditorModal(cl, cl.wordIds || [], rerender);
+}
+
+function openClusterEditorModal(existing, initialWordIds, rerender) {
+  const selectedIds = Array.from(new Set(initialWordIds || []));
+  const ov = modal(`
+    <div class="modal-head">
+      <h3>${existing ? '✏️ 编辑对比词组' : '＋ 新建我的相似词对比组'}</h3>
+      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label>组名（必填）</label>
+        <input class="input" id="clTitle" value="${esc(existing ? existing.title : '')}" placeholder="例如：容易混的 -ceed 结尾词 / 写作表“重要”">
+      </div>
+      <div class="form-group">
+        <label>辨析 / 记忆笔记（选填）</label>
+        <textarea class="input" id="clNote" rows="2" placeholder="写下这几个词的区别或串联记忆方法…">${esc(existing ? existing.note : '')}</textarea>
+      </div>
+      <div class="form-group">
+        <label>已选单词（点击 × 移除）</label>
+        <div class="chips" id="clSelectedChips" style="min-height:30px"></div>
+      </div>
+      <div class="form-group">
+        <label>搜索并添加单词</label>
+        <input class="input" id="clWordSearch" placeholder="输入英文或中文关键词搜索（支持全部词库）…" autocomplete="off">
+        <div id="clSearchResults" class="cluster-search-results"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" data-action="modal-close">取消</button>
+      <button class="btn btn-primary" type="button" id="clSaveBtn">${existing ? '保存修改' : '创建对比组'}</button>
+    </div>
+  `, { size: 'lg' });
+  if (!ov) return;
+
+  const chipsBox = ov.querySelector('#clSelectedChips');
+  const resBox = ov.querySelector('#clSearchResults');
+  const sInp = ov.querySelector('#clWordSearch');
+
+  const renderSelected = () => {
+    if (!selectedIds.length) {
+      chipsBox.innerHTML = '<span class="muted small">暂未添加单词，可在下方搜索添加。</span>';
+      return;
+    }
+    chipsBox.innerHTML = selectedIds.map((id) => {
+      const w = getWord(id);
+      return `<span class="chip chip-sm chip-active" style="gap:6px">${esc(w ? w.headword : id)} <button type="button" class="chip-x" data-rm="${esc(id)}" aria-label="移除">×</button></span>`;
+    }).join('');
+    chipsBox.querySelectorAll('[data-rm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = selectedIds.indexOf(btn.dataset.rm);
+        if (idx >= 0) selectedIds.splice(idx, 1);
+        renderSelected();
+      });
+    });
+  };
+
+  const renderResults = () => {
+    const q = sInp.value.trim();
+    if (!q) { resBox.innerHTML = ''; return; }
+    const hits = searchAllVocabWords(q, 14);
+    if (!hits.length) { resBox.innerHTML = '<div class="muted small" style="padding:8px 0">未找到匹配单词</div>'; return; }
+    resBox.innerHTML = hits.map(({ w, bookName }) => {
+      const added = selectedIds.includes(w.id);
+      return `
+        <button type="button" class="cluster-pick-row ${added ? 'added' : ''}" data-pick="${esc(w.id)}">
+          <span><strong>${esc(w.headword)}</strong> <span class="muted small">${meaningPreview(w, 28)} · ${esc(bookName)}</span></span>
+          <span class="tag ${added ? 'tag-green' : 'tag-blue'}">${added ? '已加入' : '+ 添加'}</span>
+        </button>
+      `;
+    }).join('');
+    resBox.querySelectorAll('[data-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.pick;
+        const pos = selectedIds.indexOf(id);
+        if (pos >= 0) selectedIds.splice(pos, 1);
+        else selectedIds.push(id);
+        renderSelected();
+        renderResults();
+      });
+    });
+  };
+
+  sInp.addEventListener('input', debounce(renderResults, 120));
+  renderSelected();
+
+  ov.querySelector('#clSaveBtn').addEventListener('click', () => {
+    const title = (ov.querySelector('#clTitle')?.value || '').trim();
+    const note = (ov.querySelector('#clNote')?.value || '').trim();
+    if (!title) { toast('请填写对比组名称', 'error'); return; }
+    if (!selectedIds.length) { toast('请至少添加 1 个单词', 'error'); return; }
+    if (existing) {
+      updateCustomCluster(existing.id, { title, note, wordIds: selectedIds });
+      toast('对比词组已更新 ✓', 'success');
+    } else {
+      createCustomCluster({ title, note, wordIds: selectedIds });
+      clusterState.tab = 'custom';
+      toast('已新建对比词组 ✓', 'success');
+    }
+    closeModal();
+    if (rerender) rerender();
+  });
+}
+function openDeleteClusterConfirm(clusterId, rerender) {
+  const cl = getCustomClusters().find((c) => c.id === clusterId);
+  if (!cl) return;
+  confirmBox('删除对比词组', `确定删除自建对比组「${cl.title}」吗？（不会删除词库里的原单词）`, () => {
+    deleteCustomCluster(clusterId);
+    toast('已删除对比组');
+    if (rerender) rerender();
+  }, { yesText: '删除' });
+}
+function openAddToClusterModal(wid, rerender) {
+  const w = getWord(wid);
+  if (!w) return;
+  const list = getCustomClusters();
+  const ov = modal(`
+    <div class="modal-head">
+      <h3>🧩 将「${esc(w.headword)}」加入对比组</h3>
+      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      ${list.length ? `
+        <div class="form-group">
+          <label>点选已有对比组（可加入或移出）</label>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            ${list.map((cl) => {
+              const has = (cl.wordIds || []).includes(wid);
+              return `
+                <button type="button" class="cluster-pick-row ${has ? 'added' : ''}" data-toggle-cid="${esc(cl.id)}">
+                  <span><strong>${esc(cl.title)}</strong> <span class="muted small">(${(cl.wordIds || []).length} 词)</span></span>
+                  <span class="tag ${has ? 'tag-green' : 'tag-blue'}">${has ? '✓ 已在此组' : '+ 加入'}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      ` : '<p class="muted small">你还没有创建过自定义对比组，直接在下面新建一个并加入此词吧！</p>'}
+      <div class="form-group" style="padding-top:10px;border-top:1px solid var(--border)">
+        <button class="btn btn-primary" type="button" id="quickNewClusterBtn">＋ 新建对比组并加入「${esc(w.headword)}」</button>
+      </div>
+    </div>
+  `);
+  if (!ov) return;
+  ov.querySelectorAll('[data-toggle-cid]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cid = btn.dataset.toggleCid;
+      const cl = getCustomClusters().find((x) => x.id === cid);
+      if (!cl) return;
+      if ((cl.wordIds || []).includes(wid)) {
+        removeWordFromCustomCluster(cid, wid);
+        toast(`已从「${cl.title}」移出`);
+      } else {
+        addWordToCustomCluster(cid, wid);
+        toast(`已加入「${cl.title}」✓`, 'success');
+      }
+      openAddToClusterModal(wid, rerender);
+    });
+  });
+  ov.querySelector('#quickNewClusterBtn')?.addEventListener('click', () => {
+    openCreateClusterModal([wid], rerender);
+  });
+}
+
 function renderStudyCard(book, words) {
   if (!words.length) return '<div class="card empty-state">该单元暂无单词。</div>';
   if (cardState.index >= words.length) cardState.index = 0;
   const w = words[cardState.index];
   const st = getState();
+  const timing = st.settings.cardSpeakTiming || (st.settings.autoSpeak ? 'before' : 'manual');
   const mastered = !!st.mastered[w.id];
   const inFreq = !!st.frequent.words[w.id];
   const inImp = !!st.important.words[w.id];
@@ -4798,6 +5581,14 @@ function renderStudyCard(book, words) {
 
   return `
     <div class="card-study">
+      <div class="card-timing-bar">
+        <span class="muted small">🔊 发音时机</span>
+        <div class="seg seg-sm" role="group" aria-label="卡片发音时机">
+          <button class="seg-btn ${timing === 'before' ? 'active' : ''}" type="button" data-action="card-speak-timing" data-timing="before">出卡先读</button>
+          <button class="seg-btn ${timing === 'after' ? 'active' : ''}" type="button" data-action="card-speak-timing" data-timing="after">作答/翻面后读</button>
+          <button class="seg-btn ${timing === 'manual' ? 'active' : ''}" type="button" data-action="card-speak-timing" data-timing="manual">仅手动</button>
+        </div>
+      </div>
       <div class="muted small center">${cardState.index + 1} / ${words.length}${srsRec ? ` · 记忆阶段：${stageLabel(srsRec.stage)}` : ''}</div>
       <div class="flashcard ${cardState.flipped ? 'flipped' : ''}" id="flashcard" data-action="card-flip">
         <div class="flash-inner">
@@ -4809,7 +5600,7 @@ function renderStudyCard(book, words) {
               ${speakBtn(w.id)}
               <button class="star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="重要单词本">${inImp ? '★' : '☆'}</button>
             </div>
-            <div class="muted small" style="margin-top:10px">点击卡片或按空格键翻面</div>
+            <div class="muted small" style="margin-top:10px">点击卡片或按空格键翻面${timing === 'after' ? '（翻面或点认识/下一张时发音）' : ''}</div>
           </div>
           <div class="flash-back">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
@@ -4868,6 +5659,18 @@ function afterStudyRender(rerender) {
       if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
     }, 150);
     search.addEventListener('input', onInput);
+  }
+
+  const cSearch = document.getElementById('clusterSearch');
+  if (cSearch) {
+    const onCInput = debounce(() => {
+      clusterState.query = cSearch.value;
+      clusterState.page = 0;
+      rerender();
+      const next = document.getElementById('clusterSearch');
+      if (next) { next.focus(); next.setSelectionRange(next.value.length, next.value.length); }
+    }, 150);
+    cSearch.addEventListener('input', onCInput);
   }
 
   // Wanglu Studio controls
@@ -5003,45 +5806,82 @@ function moveActiveRow(delta, speakIt = true) {
 }
 
 // ---------- Card Operations ----------
+function getCardSpeakTiming() {
+  const s = getState().settings || {};
+  return s.cardSpeakTiming || (s.autoSpeak ? 'before' : 'manual');
+}
 function cardFlip(rerender) {
   cardState.flipped = !cardState.flipped;
-  if (cardState.flipped && getState().settings.autoSpeak) {
+  const timing = getCardSpeakTiming();
+  if (cardState.flipped && timing !== 'manual') {
     const words = getCurrentWords();
     const w = words[cardState.index];
-    if (w) speakWord(w);
+    if (w) {
+      speakWord(w);
+      cardState.spokenIdx = cardState.index;
+    }
   }
   rerender();
 }
 function cardMove(delta, rerender) {
   const words = getCurrentWords();
-  const next = cardState.index + delta;
+  const prevIdx = cardState.index;
+  const prevWord = words[prevIdx];
+  const next = prevIdx + delta;
   if (next < 0 || next >= words.length) {
     toast(next < 0 ? '已经是第一张' : '已经是最后一张');
     return;
   }
+  const timing = getCardSpeakTiming();
+  const shouldSpeakPrev = timing === 'after' && delta > 0 && prevWord && cardState.spokenIdx !== prevIdx;
   cardState.index = next;
   cardState.flipped = false;
+  cardState.spokenIdx = -1;
   rerender();
-  if (getState().settings.autoSpeak && words[next]) speakWord(words[next]);
+  if (shouldSpeakPrev) {
+    // Pronounce the word you just left cleanly while viewing the next silent card
+    speakWord(prevWord);
+  } else if (timing === 'before' && words[next]) {
+    speakWord(words[next]);
+    cardState.spokenIdx = next;
+  }
 }
 function cardMark(know, rerender) {
   const words = getCurrentWords();
-  const w = words[cardState.index];
+  const curIdx = cardState.index;
+  const w = words[curIdx];
   if (!w) return;
+  const timing = getCardSpeakTiming();
   if (know) {
     markMastered(w.id, true);
     toast('已标记掌握 ✓', 'success');
-    if (cardState.index < words.length - 1) {
-      cardState.index++;
+    const shouldSpeakJustAnswered = timing === 'after' && cardState.spokenIdx !== curIdx;
+    if (curIdx < words.length - 1) {
+      cardState.index = curIdx + 1;
       cardState.flipped = false;
+      cardState.spokenIdx = -1;
       rerender();
-      if (getState().settings.autoSpeak && words[cardState.index]) speakWord(words[cardState.index]);
+      if (shouldSpeakJustAnswered) {
+        speakWord(w);
+      } else if (timing === 'before' && words[cardState.index]) {
+        speakWord(words[cardState.index]);
+        cardState.spokenIdx = cardState.index;
+      }
     } else {
+      if (shouldSpeakJustAnswered) {
+        speakWord(w);
+        cardState.spokenIdx = curIdx;
+      }
       rerender();
     }
   } else {
     toggleFrequent(w.id, true);
-    toast('已加入经常错词本 🔥');
+    cardState.flipped = true;
+    toast('已加入经常错词本 🔥（已翻面查看词根注释）');
+    if (timing !== 'manual') {
+      speakWord(w);
+      cardState.spokenIdx = curIdx;
+    }
     rerender();
   }
 }
@@ -5177,6 +6017,7 @@ function openWordModal(wid, rerender) {
       <button class="btn ${mastered ? 'btn-success' : ''}" type="button" data-action="modal-toggle-mastered" data-wid="${esc(wid)}">${mastered ? '已掌握 ✓' : '标记掌握'}</button>
       <button class="btn ${inFreq ? 'btn-danger' : ''}" type="button" data-action="modal-toggle-frequent" data-wid="${esc(wid)}">${inFreq ? '已在常错本' : '加入常错本'}</button>
       <button class="btn star-btn ${inImp ? 'on' : ''}" type="button" data-action="modal-toggle-important" data-wid="${esc(wid)}">${inImp ? '★ 已在重要本' : '☆ 加入重要本'}</button>
+      <button class="btn btn-soft" type="button" data-action="add-to-cluster" data-wid="${esc(wid)}">🧩 加入对比组</button>
       <button class="btn" type="button" data-action="edit-word" data-wid="${esc(wid)}">✏️ 编辑资料</button>
     </div>
   `, { size: 'lg' });
@@ -5243,10 +6084,24 @@ exports.pauseContinuousPlayer = pauseContinuousPlayer;
 exports.toggleContinuousPlayer = toggleContinuousPlayer;
 exports.seekContinuousPlayer = seekContinuousPlayer;
 exports.stepContinuousPlayer = stepContinuousPlayer;
+exports.startPlayerFromIndex = startPlayerFromIndex;
+exports.jumpContinuousPlayer = jumpContinuousPlayer;
+exports.setPlayerRange = setPlayerRange;
+exports.clearPlayerRange = clearPlayerRange;
+exports.locateCurrentPlayerRow = locateCurrentPlayerRow;
+exports.openJumpRangeModal = openJumpRangeModal;
 exports.updatePlayerInlineUI = updatePlayerInlineUI;
 exports.renderFloatingPlayer = renderFloatingPlayer;
 exports.toggleWangluGreenInPlace = toggleWangluGreenInPlace;
 exports.renderStudy = renderStudy;
+exports.setClusterTab = setClusterTab;
+exports.setClusterPage = setClusterPage;
+exports.startClusterCards = startClusterCards;
+exports.startClusterQuiz = startClusterQuiz;
+exports.openCreateClusterModal = openCreateClusterModal;
+exports.openEditClusterModal = openEditClusterModal;
+exports.openDeleteClusterConfirm = openDeleteClusterConfirm;
+exports.openAddToClusterModal = openAddToClusterModal;
 exports.afterStudyRender = afterStudyRender;
 exports.checkInlineRow = checkInlineRow;
 exports.checkDictationRow = checkDictationRow;
@@ -8063,7 +8918,7 @@ const { initPwa } = __req("src/core/pwa.js");
 const { isTypingTarget } = __req("src/core/utils.js");
 const { closeModal, toast } = __req("src/ui/components.js");const { renderDashboard } = __req("src/views/dashboard.js");
 const { renderBooks, openImportModal, confirmDeleteBook } = __req("src/views/books.js");
-const { renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer, startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer, toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage, startUnitAudioCache, cancelUnitAudioCache, checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark, setCardPracticeDir, checkCardPractice, speakCurrentCard, openWordModal, openEditWordModal } = __req("src/views/study.js");
+const { renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer, startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer, startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal, setClusterTab, setClusterPage, startClusterCards, startClusterQuiz, openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal, toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage, startUnitAudioCache, cancelUnitAudioCache, checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark, setCardPracticeDir, checkCardPractice, speakCurrentCard, openWordModal, openEditWordModal } = __req("src/views/study.js");
 const { renderTest, afterTestRender, getActiveQuiz, buildQuiz, startConfiguredTest, submitQuizAnswer, acceptQuizAnswer, moveQuizQuestion, finishQuiz, retestQuizWrong, launchErrorBookQuiz, launchErrorBookUnitQuiz, launchSrsDueQuiz } = __req("src/views/test.js");
 const { renderErrors, openErrorBookModal, openFrequentModal, openImportantModal, handleClearErrorBook, handleRemoveErrorWord, handleRemoveFrequent, handleRemoveImportant } = __req("src/views/errors.js");
 const { renderScene, afterSceneRender, handleSceneAction, handleSceneEnterKey } = __req("src/views/scene.js");
@@ -8250,9 +9105,55 @@ function dispatchAction(action, el) {
     case 'card-unknown': cardMark(false, render); break;
     case 'card-pdir': setCardPracticeDir(el.dataset.dir, render); break;
     case 'card-practice-check': checkCardPractice(); break;
+    case 'card-speak-timing': {
+      const t = el.dataset.timing || 'before';
+      setSettings({ cardSpeakTiming: t, autoSpeak: t !== 'manual' });
+      const labels = {
+        before: '出卡先读发音',
+        after: '翻面 / 点认识 / 下一张时再发音',
+        manual: '仅手动点喇叭或按 R 发音'
+      };
+      toast(`已切换：${labels[t] || t}`, 'success');
+      render();
+      break;
+    }
+
+    // Similarity / Contrast Clusters
+    case 'cluster-tab':
+      setClusterTab(el.dataset.tab || 'lookalike');
+      render();
+      break;
+    case 'cluster-page':
+      setClusterPage(el.dataset.page);
+      render();
+      window.scrollTo(0, 120);
+      break;
+    case 'cluster-cards':
+      startClusterCards(el.dataset.cid, el.dataset.ctype, navigate);
+      break;
+    case 'cluster-quiz':
+      startClusterQuiz(el.dataset.cid, el.dataset.ctype, buildQuiz, navigate);
+      break;
+    case 'cluster-create':
+      openCreateClusterModal([], render);
+      break;
+    case 'cluster-edit':
+      openEditClusterModal(el.dataset.cid, render);
+      break;
+    case 'cluster-delete':
+      openDeleteClusterConfirm(el.dataset.cid, render);
+      break;
+    case 'add-to-cluster':
+      openAddToClusterModal(el.dataset.wid, render);
+      break;
 
     // Wanglu & Oral Continuous Studio Player
     case 'studio-play': startContinuousPlayer(el.dataset.studio || 'wanglu'); break;
+    case 'studio-play-from': startPlayerFromIndex(el.dataset.idx); break;
+    case 'studio-home': startPlayerFromIndex(0); locateCurrentPlayerRow(render); break;
+    case 'studio-back20': jumpContinuousPlayer(-20); locateCurrentPlayerRow(render); break;
+    case 'studio-jump-modal': openJumpRangeModal(render); break;
+    case 'studio-locate': locateCurrentPlayerRow(render); break;
     case 'studio-pause': pauseContinuousPlayer(); break;
     case 'studio-stop': stopContinuousPlayer(); break;
     case 'studio-toggle': toggleContinuousPlayer(); break;

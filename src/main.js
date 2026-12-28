@@ -20,6 +20,9 @@ import { renderBooks, openImportModal, confirmDeleteBook } from './views/books.j
 import {
   renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer,
   startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer,
+  startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal,
+  setClusterTab, setClusterPage, startClusterCards, startClusterQuiz,
+  openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal,
   toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage,
   startUnitAudioCache, cancelUnitAudioCache,
   checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark,
@@ -228,9 +231,55 @@ function dispatchAction(action, el) {
     case 'card-unknown': cardMark(false, render); break;
     case 'card-pdir': setCardPracticeDir(el.dataset.dir, render); break;
     case 'card-practice-check': checkCardPractice(); break;
+    case 'card-speak-timing': {
+      const t = el.dataset.timing || 'before';
+      setSettings({ cardSpeakTiming: t, autoSpeak: t !== 'manual' });
+      const labels = {
+        before: '出卡先读发音',
+        after: '翻面 / 点认识 / 下一张时再发音',
+        manual: '仅手动点喇叭或按 R 发音'
+      };
+      toast(`已切换：${labels[t] || t}`, 'success');
+      render();
+      break;
+    }
+
+    // Similarity / Contrast Clusters
+    case 'cluster-tab':
+      setClusterTab(el.dataset.tab || 'lookalike');
+      render();
+      break;
+    case 'cluster-page':
+      setClusterPage(el.dataset.page);
+      render();
+      window.scrollTo(0, 120);
+      break;
+    case 'cluster-cards':
+      startClusterCards(el.dataset.cid, el.dataset.ctype, navigate);
+      break;
+    case 'cluster-quiz':
+      startClusterQuiz(el.dataset.cid, el.dataset.ctype, buildQuiz, navigate);
+      break;
+    case 'cluster-create':
+      openCreateClusterModal([], render);
+      break;
+    case 'cluster-edit':
+      openEditClusterModal(el.dataset.cid, render);
+      break;
+    case 'cluster-delete':
+      openDeleteClusterConfirm(el.dataset.cid, render);
+      break;
+    case 'add-to-cluster':
+      openAddToClusterModal(el.dataset.wid, render);
+      break;
 
     // Wanglu & Oral Continuous Studio Player
     case 'studio-play': startContinuousPlayer(el.dataset.studio || 'wanglu'); break;
+    case 'studio-play-from': startPlayerFromIndex(el.dataset.idx); break;
+    case 'studio-home': startPlayerFromIndex(0); locateCurrentPlayerRow(render); break;
+    case 'studio-back20': jumpContinuousPlayer(-20); locateCurrentPlayerRow(render); break;
+    case 'studio-jump-modal': openJumpRangeModal(render); break;
+    case 'studio-locate': locateCurrentPlayerRow(render); break;
     case 'studio-pause': pauseContinuousPlayer(); break;
     case 'studio-stop': stopContinuousPlayer(); break;
     case 'studio-toggle': toggleContinuousPlayer(); break;

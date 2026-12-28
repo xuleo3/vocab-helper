@@ -117,10 +117,22 @@ export function renderWordDetails(w) {
     h += '</div>';
   }
   if (w.collocations && w.collocations.length) {
-    h += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
+    h += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => {
+      const m = String(c).match(/^([a-zA-Z0-9'\-\s\.\/~]+)/);
+      const enPart = m && m[1] ? m[1].replace(/~/g, w.headword || '').trim() : '';
+      const btn = enPart && /[a-zA-Z]{2,}/.test(enPart) ? speakTextBtn(enPart, 'btn-xs', '朗读词组') : '';
+      return `<li><div class="example-row"><span>${esc(c)}</span>${btn}</div></li>`;
+    }).join('')}</ul></div>`;
   }
-  if (w.tips && w.tips.length) {
-    h += `<div class="detail-block"><div class="detail-label">💡 助记小提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+  const cleanTips = (w.tips || []).filter((t) => String(t || '').trim().length >= 3);
+  if (cleanTips.length) {
+    h += `<div class="detail-block"><div class="detail-label">💡 词根 / 助记注释</div><ul class="plain-list">${cleanTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+  }
+  if (w.family && w.family.length) {
+    h += `<div class="detail-block"><div class="detail-label">🌳 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${esc(item)}</span>`).join('')}</div></div>`;
+  }
+  if (w.exchange) {
+    h += `<div class="detail-block"><div class="detail-label">🔤 词形变化</div><div class="muted small">${esc(w.exchange)}</div></div>`;
   }
   if (w.synonyms && w.synonyms.length) {
     h += `<div class="detail-block"><div class="detail-label">🔁 同义词</div><div class="chips">${w.synonyms.map((sy) => `<span class="chip chip-sm">${esc(sy)}</span>`).join('')}</div></div>`;

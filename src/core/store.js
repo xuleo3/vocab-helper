@@ -28,6 +28,7 @@ export function defaultSettings() {
     ttsLang: 'en-US',             // backward compat alias
     ttsRate: 0.95,
     autoSpeak: true,
+    cardSpeakTiming: 'before',    // 'before' | 'after' | 'manual'
     studyListMode: 'browse',      // 'browse' | 'inline' | 'dictation'
     wangluRate: 1,
     wangluGap: 1,
@@ -52,6 +53,7 @@ function defaultState() {
     customBooks: [],      // Imported user books only
     customWords: {},      // Imported user words only
     wordOverrides: {},    // User edits on built-in words: wid -> patch
+    customClusters: [],   // User-created similarity/contrast groups: { id, title, note, wordIds, createdAt, updatedAt }
     errorBooks: [],
     frequent: { words: {} },
     wangluGreen: {},
@@ -119,6 +121,7 @@ function migrateLegacyState(rawObj) {
     customBooks,
     customWords,
     wordOverrides: Object.assign({}, rawObj.wordOverrides || {}),
+    customClusters: Array.isArray(rawObj.customClusters) ? rawObj.customClusters.slice() : [],
     errorBooks: Array.isArray(rawObj.errorBooks) ? rawObj.errorBooks : [],
     frequent: rawObj.frequent && rawObj.frequent.words ? rawObj.frequent : { words: {} },
     wangluGreen: Object.assign({}, rawObj.wangluGreen || {}),
@@ -214,14 +217,111 @@ export function getBook(bookId) {
   return (getState().customBooks || []).find((x) => x.id === bookId) || null;
 }
 
+function isCleanTipStr(t) {
+  const s = String(t || '').trim();
+  return s.length >= 4 && /[\u4e00-\u9fff]/.test(s);
+}
+
 export function getWord(wid) {
   if (!wid) return null;
   const st = getState();
   if (st.customWords[wid]) return st.customWords[wid];
   const base = getBuiltinWord(wid);
   if (!base) return null;
+  let result = base;
+  // Non-destructively layer curated root notes, collocations, word families & inflections
+  // for study books only (explicitly excluding wanglu listening & oral speaking).
+  const enrichMap = (typeof window !== 'undefined' && window.VOCAB_ENRICH) || null;
+  if (enrichMap && base.bookId !== 'wanglu' && base.bookId !== 'oral') {
+    const hl = String(base.headword || '').trim().toLowerCase();
+    const en = enrichMap[hl];
+    const cleanBaseTips = (base.tips || []).filter(isCleanTipStr);
+    const needTipClean = (base.tips || []).length !== cleanBaseTips.length;
+    if (en || needTipClean) {
+      const patched = {};
+      if (needTipClean) patched.tips = cleanBaseTips;
+      if (en) {
+        if ((!cleanBaseTips.length) && en.t) patched.tips = [en.t];
+        if ((!(base.collocations && base.collocations.length)) && en.c && en.c.length) patched.collocations = en.c;
+        if ((!(base.synonyms && base.synonyms.length)) && en.s && en.s.length) patched.synonyms = en.s;
+        if (en.f && en.f.length) patched.family = en.f;
+        if (en.e) patched.exchange = en.e;
+      }
+      if (Object.keys(patched).length) result = Object.assign({}, base, patched);
+    }
+  }
   const override = st.wordOverrides && st.wordOverrides[wid];
-  return override ? Object.assign({}, base, override) : base;
+  return override ? Object.assign({}, result, override) : result;
+}
+
+// ---------- User Custom Contrast / Similarity Clusters ----------
+export function getCustomClusters() {
+  const st = getState();
+  if (!Array.isArray(st.customClusters)) st.customClusters = [];
+  return st.customClusters;
+}
+
+export function createCustomCluster({ title, note = '', wordIds = [] }) {
+  const cleanTitle = String(title || '').trim();
+  if (!cleanTitle) return null;
+  const list = getCustomClusters();
+  const now = Date.now();
+  const uniqIds = Array.from(new Set((wordIds || []).filter(Boolean)));
+  const item = {
+    id: uid('ccl'),
+    title: cleanTitle,
+    note: String(note || '').trim(),
+    wordIds: uniqIds,
+    createdAt: now,
+    updatedAt: now
+  };
+  list.unshift(item);
+  save();
+  return item;
+}
+
+export function updateCustomCluster(id, patch = {}) {
+  const list = getCustomClusters();
+  const item = list.find((c) => c.id === id);
+  if (!item) return false;
+  if (patch.title != null) item.title = String(patch.title).trim() || item.title;
+  if (patch.note != null) item.note = String(patch.note).trim();
+  if (Array.isArray(patch.wordIds)) item.wordIds = Array.from(new Set(patch.wordIds.filter(Boolean)));
+  item.updatedAt = Date.now();
+  save();
+  return true;
+}
+
+export function deleteCustomCluster(id) {
+  const st = getState();
+  const before = getCustomClusters().length;
+  st.customClusters = getCustomClusters().filter((c) => c.id !== id);
+  if (st.customClusters.length !== before) { save(); return true; }
+  return false;
+}
+
+export function addWordToCustomCluster(clusterId, wid) {
+  const item = getCustomClusters().find((c) => c.id === clusterId);
+  if (!item || !wid) return false;
+  if (!item.wordIds.includes(wid)) {
+    item.wordIds.push(wid);
+    item.updatedAt = Date.now();
+    save();
+  }
+  return true;
+}
+
+export function removeWordFromCustomCluster(clusterId, wid) {
+  const item = getCustomClusters().find((c) => c.id === clusterId);
+  if (!item || !wid) return false;
+  const next = item.wordIds.filter((x) => x !== wid);
+  if (next.length !== item.wordIds.length) {
+    item.wordIds = next;
+    item.updatedAt = Date.now();
+    save();
+    return true;
+  }
+  return false;
 }
 
 export function getBookWords(bookId) {
@@ -826,6 +926,7 @@ export function exportSyncObject(sceneSyncObj = null) {
     answerAliases: st.answerAliases,
     answerEn: st.answerEn,
     wordOverrides: st.wordOverrides,
+    customClusters: st.customClusters,
     customBooks: st.customBooks,
     customWords: st.customWords,
     srs: st.srs,
@@ -913,6 +1014,34 @@ export function mergeSyncObject(remote) {
   }
   if (remote.wangluGreen) Object.assign(st.wangluGreen, remote.wangluGreen);
   if (remote.wordOverrides) Object.assign(st.wordOverrides, remote.wordOverrides);
+  if (Array.isArray(remote.customClusters)) {
+    const localList = getCustomClusters();
+    const byId = new Map(localList.map((c) => [c.id, c]));
+    remote.customClusters.forEach((rc) => {
+      if (!rc || !rc.id) return;
+      const lc = byId.get(rc.id);
+      if (!lc) {
+        const copy = {
+          id: rc.id,
+          title: String(rc.title || ''),
+          note: String(rc.note || ''),
+          wordIds: Array.from(new Set(rc.wordIds || [])),
+          createdAt: Number(rc.createdAt) || Date.now(),
+          updatedAt: Number(rc.updatedAt) || Date.now()
+        };
+        localList.push(copy);
+        byId.set(copy.id, copy);
+      } else {
+        const unionIds = Array.from(new Set([...(lc.wordIds || []), ...(rc.wordIds || [])]));
+        if ((rc.updatedAt || 0) >= (lc.updatedAt || 0)) {
+          lc.title = String(rc.title || lc.title);
+          lc.note = String(rc.note != null ? rc.note : lc.note);
+          lc.updatedAt = Number(rc.updatedAt) || lc.updatedAt;
+        }
+        lc.wordIds = unionIds;
+      }
+    });
+  }
   if (remote.customWords) Object.assign(st.customWords, remote.customWords);
   if (Array.isArray(remote.customBooks)) {
     const have = new Set(st.customBooks.map((b) => b.id));

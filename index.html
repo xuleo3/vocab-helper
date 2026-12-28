@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="词汇助手 Pro">
-  <link rel="stylesheet" href="css/app.css?v=306">
+  <link rel="stylesheet" href="css/app.css?v=307">
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -74,13 +74,25 @@
   <script src="data/ship_data.js"></script>
   <script src="data/oral_data.js"></script>
   <script src="data/scene_data.js"></script>
+  <script src="data/vocab_enrich.js?v=307"></script>
+  <script src="data/cet6_clusters.js?v=307"></script>
 
   <!-- Single-file bundled application for fast mobile loading & offline PWA -->
-  <script defer src="dist/app.bundle.js?v=306"></script>
+  <script defer src="dist/app.bundle.js?v=307"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      const hadController = !!navigator.serviceWorker.controller;
+      let refreshed = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !refreshed) {
+          refreshed = true;
+          location.reload();
+        }
+      });
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
+        navigator.serviceWorker.register('sw.js').then((reg) => {
+          if (reg && reg.update) reg.update().catch(() => {});
+        }).catch(() => {});
       });
     }
   </script>

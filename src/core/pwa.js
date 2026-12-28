@@ -6,19 +6,21 @@
 // ============================================================
 
 export const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-export const APP_CACHE_NAME = 'vocab-pro-app-v306';
+export const APP_CACHE_NAME = 'vocab-pro-app-v307';
 
 export const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=306',
-  './dist/app.bundle.js?v=306',
+  './css/app.css?v=307',
+  './dist/app.bundle.js?v=307',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
   './data/oral_data.js',
-  './data/scene_data.js'
+  './data/scene_data.js',
+  './data/vocab_enrich.js?v=307',
+  './data/cet6_clusters.js?v=307'
 ];
 
 export const OPTIONAL_OFFLINE_ASSETS = [
