@@ -3,6 +3,7 @@
 // ============================================================
 
 import { esc } from '../core/utils.js';
+import { uiIcon } from './icons.js';
 
 export function toast(msg, type = 'info', duration = 2600) {
   const root = document.getElementById('toastRoot');
@@ -84,11 +85,11 @@ export function examBadge(examType) {
 }
 
 export function speakBtn(wid, extraCls = '', title = '朗读发音') {
-  return `<button class="speak-btn ${extraCls}" type="button" data-action="speak" data-wid="${esc(wid)}" title="${esc(title)}" aria-label="${esc(title)}">🔊</button>`;
+  return `<button class="speak-btn ${extraCls}" type="button" data-action="speak" data-wid="${esc(wid)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('volume', 15)}</button>`;
 }
 
 export function speakTextBtn(text, extraCls = '', title = '朗读') {
-  return `<button class="speak-btn ${extraCls}" type="button" data-action="speak-text" data-text="${esc(text)}" title="${esc(title)}" aria-label="${esc(title)}">🔊</button>`;
+  return `<button class="speak-btn ${extraCls}" type="button" data-action="speak-text" data-text="${esc(text)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('volume', 14)}</button>`;
 }
 
 export function meaningPreview(w, maxLen = 48) {
@@ -102,7 +103,7 @@ export function renderWordDetails(w) {
   let h = '';
   const senses = w.senses || [];
   if (w.aliases && w.aliases.length) {
-    h += `<div class="detail-block"><div class="detail-label">📝 全称 / 别名</div><div class="chips">${w.aliases.map((a) => `<span class="chip chip-sm">${esc(a)}</span>`).join('')}</div></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('type', 14)} 全称 / 别名</div><div class="chips">${w.aliases.map((a) => `<span class="chip chip-sm">${esc(a)}</span>`).join('')}</div></div>`;
   }
   if (senses.length) {
     h += '<div class="sense-list">';
@@ -117,7 +118,7 @@ export function renderWordDetails(w) {
     h += '</div>';
   }
   if (w.collocations && w.collocations.length) {
-    h += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => {
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('link', 14)} 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => {
       const m = String(c).match(/^([a-zA-Z0-9'\-\s\.\/~]+)/);
       const enPart = m && m[1] ? m[1].replace(/~/g, w.headword || '').trim() : '';
       const btn = enPart && /[a-zA-Z]{2,}/.test(enPart) ? speakTextBtn(enPart, 'btn-xs', '朗读词组') : '';
@@ -126,16 +127,16 @@ export function renderWordDetails(w) {
   }
   const cleanTips = (w.tips || []).filter((t) => String(t || '').trim().length >= 3);
   if (cleanTips.length) {
-    h += `<div class="detail-block"><div class="detail-label">💡 词根 / 助记注释</div><ul class="plain-list">${cleanTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('lightbulb', 14)} 词根 / 助记注释</div><ul class="plain-list">${cleanTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
   }
   if (w.family && w.family.length) {
-    h += `<div class="detail-block"><div class="detail-label">🌳 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${esc(item)}</span>`).join('')}</div></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('layers', 14)} 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${esc(item)}</span>`).join('')}</div></div>`;
   }
   if (w.exchange) {
-    h += `<div class="detail-block"><div class="detail-label">🔤 词形变化</div><div class="muted small">${esc(w.exchange)}</div></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('type', 14)} 词形变化</div><div class="muted small">${esc(w.exchange)}</div></div>`;
   }
   if (w.synonyms && w.synonyms.length) {
-    h += `<div class="detail-block"><div class="detail-label">🔁 同义词</div><div class="chips">${w.synonyms.map((sy) => `<span class="chip chip-sm">${esc(sy)}</span>`).join('')}</div></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('repeat', 14)} 同义词</div><div class="chips">${w.synonyms.map((sy) => `<span class="chip chip-sm">${esc(sy)}</span>`).join('')}</div></div>`;
   }
   return h;
 }

@@ -19,6 +19,7 @@ import {
 import { speak, preloadItems } from '../core/speech.js';
 import { esc, shuffle } from '../core/utils.js';
 import { posBadge, modal, confirmBox, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 const viewState = {
   sub: 'home',   // 'home' | 'learn' | 'test' | 'quiz' | 'result' | 'errors'
@@ -63,23 +64,23 @@ function renderHome() {
     <div class="page-head">
       <div class="page-head-row">
         <div>
-          <h1>🏞️ 生活场景 · 看图认词</h1>
-          <p class="muted">18 个真实生活场景、${st.total} 个高频实物词。数据独立管理且已接入云同步与 JSON 备份。</p>
+          <h1>生活场景 · 看图认词</h1>
+          <p class="muted">18 个真实生活场景、${st.total} 个高频实物词。数据独立管理且已接入云同步与备份。</p>
         </div>
-        <button class="btn btn-sm btn-primary" type="button" data-scene-action="goto-errors">📕 场景错题本 (${st.pendingErrors})</button>
+        <button class="btn btn-sm btn-primary" type="button" data-scene-action="goto-errors">${uiIcon('rotate-ccw', 14)} 场景错题本 (${st.pendingErrors})</button>
       </div>
     </div>
 
     <div class="stat-grid">
       ${[
-        ['场景数', st.scenes, '🗂️'],
-        ['总词数', st.total, '📖'],
-        ['已掌握', st.mastered, '✅'],
-        ['待攻克错词', st.pendingErrors, '📕'],
-        ['重要单词', st.important, '⭐'],
-        ['经常错词', st.frequent, '🔥']
+        ['场景数', st.scenes, 'layers'],
+        ['总词数', st.total, 'books'],
+        ['已掌握', st.mastered, 'check-circle'],
+        ['待攻克错词', st.pendingErrors, 'rotate-ccw'],
+        ['重要单词', st.important, 'star'],
+        ['经常错词', st.frequent, 'flame']
       ].map(([label, val, icon]) => `
-        <div class="card stat-card"><div class="stat-icon">${icon}</div><div><div class="stat-value">${val}</div><div class="stat-label">${label}</div></div></div>
+        <div class="card stat-card"><div class="stat-icon">${uiIcon(icon, 16)}</div><div><div class="stat-value">${val}</div><div class="stat-label">${label}</div></div></div>
       `).join('')}
     </div>
 
@@ -95,8 +96,8 @@ function renderHome() {
               <div class="muted small">${p.learned} / ${p.total} 词 · 已掌握 ${p.pct}%</div>
               <div class="progress"><div class="progress-bar" style="width:${p.pct}%"></div></div>
               <div class="book-card-actions">
-                <button class="btn btn-sm btn-primary" type="button" data-scene-action="learn" data-scene="${esc(sc.id)}">📖 看图学习</button>
-                <button class="btn btn-sm" type="button" data-scene-action="test" data-scene="${esc(sc.id)}">🖼️ 拼写测试</button>
+                <button class="btn btn-sm btn-primary" type="button" data-scene-action="learn" data-scene="${esc(sc.id)}">看图学习</button>
+                <button class="btn btn-sm" type="button" data-scene-action="test" data-scene="${esc(sc.id)}">拼写测试</button>
               </div>
             </div>
           </div>
@@ -104,7 +105,7 @@ function renderHome() {
       }).join('')}
     </div>
 
-    <div class="section-title"><h2>⚙️ 单词真实配图（Pexels API）</h2></div>
+    <div class="section-title"><h2>单词真实配图（Pexels API）</h2></div>
     <div class="card form-card">
       <p class="muted small" style="margin-top:0">选填：填入自己的 Pexels API Key 后，卡片学习自动加载高清实物照片（仅保存在本机浏览器，不上传）；不填时自动用 Wikipedia 缩略图兜底。</p>
       <div class="btn-row tight">
@@ -233,20 +234,14 @@ function renderTestSetup() {
           ${scenes.map((sc) => `<option value="${esc(sc.id)}" ${sc.id === pre ? 'selected' : ''}>${sc.icon} ${esc(sc.name)} (${sc.wordIds.length}词)</option>`).join('')}
         </select>
       </div>
-      <div class="form-group">
-        <label>错题去向</label>
-        <div class="radio-row">
-          <label class="radio"><input type="radio" name="sceneRoundKind" value="r1" checked> 第1次测试 → 第1次错题本</label>
-          <label class="radio"><input type="radio" name="sceneRoundKind" value="r2"> 第2次完整测试 → 第2次错题本</label>
-        </div>
-      </div>
+      <p class="muted small" style="margin:2px 0 10px">答错的场景词会自动归入该场景的统一错题本。</p>
       <div id="sceneTestModeWrap"></div>
       <div class="form-group" style="margin-top:12px"><label class="check"><input type="checkbox" id="sceneOptShuffle" checked> 乱序出题</label></div>
       <div class="form-group">
         <label>测试词数</label>
         <select class="input" id="sceneOptCount"><option value="all">全部</option><option value="20">20</option><option value="30">30</option><option value="50">50</option></select>
       </div>
-      <div class="btn-row"><button class="btn btn-primary btn-lg" type="button" data-scene-action="start-test">开始看图测试 🚀</button></div>
+      <div class="btn-row"><button class="btn btn-primary btn-lg" type="button" data-scene-action="start-test">开始看图测试 ${uiIcon('arrow-right', 15)}</button></div>
     </div>
   `;
 }

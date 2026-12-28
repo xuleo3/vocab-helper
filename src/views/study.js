@@ -24,6 +24,7 @@ import {
   examBadge, posBadge, speakBtn, meaningPreview, renderWordDetails,
   modal, closeModal, confirmBox, toast
 } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 const PAGE_SIZE = 180;
 const CLUSTER_PAGE_SIZE = 24;
@@ -509,19 +510,19 @@ export function renderFloatingPlayer() {
   root.innerHTML = `
     <div class="floating-player" id="floatingPlayer">
       <div class="fp-row">
-        <button class="fp-btn primary" type="button" data-action="studio-toggle">${player.playing ? '⏸' : '▶'}</button>
-        <button class="fp-btn" type="button" data-action="studio-home" title="回到第 1 词">⏮</button>
+        <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 14)}</button>
+        <button class="fp-btn" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 14)}</button>
         <button class="fp-btn" type="button" data-action="studio-back20" title="往前 20 词">-20</button>
-        <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">‹</button>
-        <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">›</button>
-        <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">#跳词</button>
+        <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">${uiIcon('chevron-left', 15)}</button>
+        <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">${uiIcon('chevron-right', 15)}</button>
+        <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">跳词</button>
         ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)">${isGreen ? '🟢' : '⚪'}</button>` : ''}
-        <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">🎯</button>
-        ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">⏹</button>` : ''}
+        <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">${uiIcon('target', 14)}</button>
+        ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">${uiIcon('stop', 12)}</button>` : ''}
       </div>
       <div class="fp-row fp-seek-row">
         <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
-        <span class="fp-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` 🔁${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
+        <span class="fp-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` · ${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
       </div>
     </div>
   `;
@@ -612,15 +613,15 @@ export function renderStudy(params = {}) {
           ${book.id === 'cet6' ? `<span class="tag tag-blue">${viewMode === 'clusters' ? '相似词对比版' : '原版单元版'}</span>` : ''}
         </div>
         <div class="btn-row tight">
-          <button class="btn btn-sm" type="button" data-action="nav" data-to="books">← 返回词库</button>
+          <button class="btn btn-sm" type="button" data-action="nav" data-to="books">${uiIcon('arrow-left', 14)} 返回词库</button>
           <div class="seg">
             <button class="seg-btn ${viewMode === 'browse' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="browse">列表模式</button>
             <button class="seg-btn ${viewMode === 'card' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="card">卡片模式</button>
-            ${supportsClusters ? `<button class="seg-btn ${viewMode === 'clusters' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="clusters">🧩 相似词对比</button>` : ''}
+            ${supportsClusters ? `<button class="seg-btn ${viewMode === 'clusters' ? 'active' : ''}" type="button" data-action="study-mode" data-book="${esc(bookId)}" data-unit="${esc(unitId)}" data-mode="clusters">${uiIcon('layers', 14)} 相似词对比</button>` : ''}
           </div>
           ${book.kind !== 'oral' && viewMode !== 'clusters' && !isClusterCard ? `
             <button class="btn btn-sm btn-primary" type="button" data-action="test-book-unit" data-book="${esc(bookId)}" data-unit="${esc(unitId)}">
-              ${book.kind === 'listening' ? '🔊 听音写意测试' : (unitId ? '✓ 测试本单元' : '✓ 测试词库')}
+              ${book.kind === 'listening' ? `${uiIcon('headphones', 14)} 听音写意测试` : (unitId ? `${uiIcon('check', 14)} 测试本单元` : `${uiIcon('check', 14)} 测试词库`)}
             </button>
           ` : ''}
         </div>
@@ -686,12 +687,7 @@ export function renderStudy(params = {}) {
       html += `<div class="btn-row" style="margin-bottom:12px"><button class="btn btn-sm" type="button" data-action="study-unit" data-book="${esc(bookId)}" data-unit="">← 返回 16 周口语计划</button></div>`;
     }
   } else {
-    html += `<div class="chip-row">
-      <button class="chip ${!unitId ? 'chip-active' : ''}" type="button" data-action="study-unit" data-book="${esc(bookId)}" data-unit="">全部 (${book.wordIds.length})</button>
-      ${book.units.map((u) => `
-        <button class="chip ${unitId === u.id ? 'chip-active' : ''}" type="button" data-action="study-unit" data-book="${esc(bookId)}" data-unit="${esc(u.id)}">${esc(u.name)}</button>
-      `).join('')}
-    </div>`;
+    html += renderCompactUnitBar(book, unitId);
   }
 
   if (viewMode === 'card') {
@@ -699,6 +695,108 @@ export function renderStudy(params = {}) {
     return html + renderStudyCard(book, words);
   }
   return html + renderStudyList(book, words, unitId, listMode);
+}
+
+function groupUnitsSmart(units) {
+  if (units.length <= 10) return null;
+  // Detect repeated prefix before space / middle dot (e.g. "高频词 Word List 1", "Chapter 3 · 核心词汇")
+  const groups = [];
+  const byPrefix = new Map();
+  let multiGroupCount = 0;
+  units.forEach((u) => {
+    const m = String(u.name || '').match(/^([^·\s]+(?:\s+\d+)?)(?:\s+Word\s+List|\s*·|\s+Test)/i);
+    const key = m ? m[1].trim() : '';
+    if (key) {
+      if (!byPrefix.has(key)) {
+        const g = { id: key, label: key, units: [] };
+        byPrefix.set(key, g);
+        groups.push(g);
+      }
+      byPrefix.get(key).units.push(u);
+    }
+  });
+  multiGroupCount = groups.filter((g) => g.units.length >= 2).length;
+  const coveredCount = groups.reduce((s, g) => s + g.units.length, 0);
+
+  if (groups.length >= 2 && multiGroupCount >= 1 && coveredCount >= units.length * 0.7) {
+    // Keep any unmatched units in an "其他" bucket
+    const covered = new Set(groups.flatMap((g) => g.units.map((u) => u.id)));
+    const rest = units.filter((u) => !covered.has(u.id));
+    if (rest.length) groups.push({ id: '其他', label: '其他', units: rest });
+    return groups;
+  }
+
+  // Fallback: clean numbered chunks of 10 units
+  const chunkSize = 10;
+  const paged = [];
+  for (let i = 0; i < units.length; i += chunkSize) {
+    const slice = units.slice(i, i + chunkSize);
+    paged.push({
+      id: `g_${i}`,
+      label: `${i + 1}–${i + slice.length}`,
+      units: slice
+    });
+  }
+  return paged;
+}
+
+function shortRibbonLabel(unitName, groupLabel) {
+  let s = String(unitName || '').trim();
+  if (groupLabel && s.startsWith(groupLabel)) {
+    s = s.slice(groupLabel.length).replace(/^[·\-\s]+/, '').trim();
+  }
+  return s.replace(/Word\s+List\s*/i, 'List ').trim() || unitName;
+}
+
+function renderCompactUnitBar(book, unitId) {
+  const units = book.units || [];
+  if (!units.length) return '';
+
+  const groups = groupUnitsSmart(units);
+  if (!groups) {
+    return `
+      <div class="unit-bar">
+        <div class="unit-ribbon">
+          <button class="chip chip-sm ${!unitId ? 'chip-active' : ''}" type="button" data-action="study-unit" data-book="${esc(book.id)}" data-unit="">全部 (${book.wordIds.length})</button>
+          ${units.map((u) => `
+            <button class="chip chip-sm ${unitId === u.id ? 'chip-active' : ''}" type="button" data-action="study-unit" data-book="${esc(book.id)}" data-unit="${esc(u.id)}">${esc(u.name)}</button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const activeGroup = (unitId && groups.find((g) => g.units.some((u) => u.id === unitId))) || groups[0];
+  const activeIdx = unitId ? units.findIndex((u) => u.id === unitId) : -1;
+
+  return `
+    <div class="unit-bar">
+      <div class="unit-bar-top">
+        <div class="unit-groups">
+          <button class="chip chip-sm ${!unitId ? 'chip-active' : ''}" type="button" data-action="study-unit-group" data-book="${esc(book.id)}" data-gid="__all__">全部 (${book.wordIds.length})</button>
+          ${groups.map((g) => {
+            const isAct = !!unitId && activeGroup && activeGroup.id === g.id;
+            return `<button class="chip chip-sm ${isAct ? 'chip-active' : ''}" type="button" data-action="study-unit-group" data-book="${esc(book.id)}" data-gid="${esc(g.id)}" data-first-unit="${esc(g.units[0].id)}">${esc(g.label)} <span class="chip-count">${g.units.length}</span></button>`;
+          }).join('')}
+        </div>
+        <div class="unit-jump">
+          <button class="icon-btn icon-btn-sm" type="button" data-action="study-unit-step" data-book="${esc(book.id)}" data-delta="-1" title="上一单元" ${activeIdx === 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 14)}</button>
+          <select class="input input-sm unit-select" id="studyUnitSelect" data-book="${esc(book.id)}" aria-label="快速选择单元">
+            <option value="" ${!unitId ? 'selected' : ''}>全部单元 (${book.wordIds.length})</option>
+            ${units.map((u) => `<option value="${esc(u.id)}" ${unitId === u.id ? 'selected' : ''}>${esc(u.name)} (${u.wordIds.length})</option>`).join('')}
+          </select>
+          <button class="icon-btn icon-btn-sm" type="button" data-action="study-unit-step" data-book="${esc(book.id)}" data-delta="1" title="下一单元" ${activeIdx >= units.length - 1 ? 'disabled' : ''}>${uiIcon('chevron-right', 14)}</button>
+        </div>
+      </div>
+      ${unitId && activeGroup ? `
+        <div class="unit-ribbon">
+          ${activeGroup.units.map((u) => `
+            <button class="chip chip-sm ${unitId === u.id ? 'chip-active' : ''}" type="button" data-action="study-unit" data-book="${esc(book.id)}" data-unit="${esc(u.id)}">${esc(shortRibbonLabel(u.name, activeGroup.label))}</button>
+          `).join('')}
+        </div>
+      ` : ''}
+    </div>
+  `;
 }
 
 function renderWangluStudioPanel(st) {
@@ -869,7 +967,7 @@ function renderStudyList(book, words, unitId, listMode) {
             <span class="word-mean" style="white-space:normal;max-width:none;font-weight:600;color:var(--text)">${esc(zh)}</span>
           </div>
           <div class="typing-side">
-            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">▶</button>` : ''}
+            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
             ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}">${green ? '🟢' : '⚪'}</button>` : ''}
             ${speakBtn(w.id)}
             <input class="input typing-in" data-wid="${esc(w.id)}" placeholder="根据中文默写英文，回车检查" autocomplete="off" spellcheck="false">
@@ -891,7 +989,7 @@ function renderStudyList(book, words, unitId, listMode) {
           <div class="word-row-side">
             ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
             ${isOral ? `<button class="icon-btn" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握">${mastered ? '✅' : '☑️'}</button>` : ''}
-            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">▶</button>` : ''}
+            ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
             ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)">${green ? '🟢' : '⚪'}</button>` : ''}
             ${!isOral && listMode === 'inline' ? `<input class="input row-type-in" data-wid="${esc(w.id)}" placeholder="跟打一遍" autocomplete="off" spellcheck="false"><span class="row-type-fb" data-rid="${esc(w.id)}"></span>` : ''}
             ${speakBtn(w.id)}
@@ -1030,17 +1128,17 @@ function renderStudyClusters(book) {
         </div>
         <div class="btn-row tight">
           ${!isCet6 ? `<button class="btn btn-sm btn-soft" type="button" data-action="study-mode" data-book="cet6" data-unit="" data-mode="clusters">查看六级 AI 对比版 →</button>` : ''}
-          <button class="btn btn-sm btn-primary" type="button" data-action="cluster-create">＋ 新建我的对比组</button>
+          <button class="btn btn-sm btn-primary" type="button" data-action="cluster-create">${uiIcon('plus', 14)} 新建我的对比组</button>
         </div>
       </div>
 
       <div class="chip-row" style="margin-bottom:4px">
         ${isCet6 ? `
-          <button class="chip ${tab === 'lookalike' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="lookalike">🔤 形近/同根易混 (${lookList.length})</button>
-          <button class="chip ${tab === 'synonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="synonym">≈ 近义词群 (${synList.length})</button>
-          <button class="chip ${tab === 'antonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="antonym">⇄ 反义词组 (${antList.length})</button>
+          <button class="chip chip-sm ${tab === 'lookalike' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="lookalike">形近 / 同根易混 (${lookList.length})</button>
+          <button class="chip chip-sm ${tab === 'synonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="synonym">近义词群 (${synList.length})</button>
+          <button class="chip chip-sm ${tab === 'antonym' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="antonym">反义词组 (${antList.length})</button>
         ` : ''}
-        <button class="chip ${tab === 'custom' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="custom">⭐ 我的对比组 (${customList.length})</button>
+        <button class="chip chip-sm ${tab === 'custom' ? 'chip-active' : ''}" type="button" data-action="cluster-tab" data-tab="custom">我的对比组 (${customList.length})</button>
       </div>
     </div>
 
@@ -1066,17 +1164,17 @@ function renderStudyClusters(book) {
     html += `
       <div class="card cluster-card">
         <div class="cluster-head">
-          <div style="min-width:0;flex:1">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <div style="min-width:0;width:100%">
+            <div class="cluster-title-row">
               <span class="tag ${badgeCls}">${badgeLabel}</span>
               <strong class="cluster-title">${esc(cl.title)}</strong>
-              <span class="muted small">${memberWords.length} 词</span>
+              <span class="muted small cluster-count">${memberWords.length} 词</span>
             </div>
             ${cl.note ? `<div class="cluster-note">${esc(cl.note)}</div>` : ''}
           </div>
-          <div class="btn-row tight">
-            <button class="btn btn-xs btn-soft" type="button" data-action="cluster-cards" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">🎴 卡片记本组</button>
-            <button class="btn btn-xs btn-primary" type="button" data-action="cluster-quiz" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">✓ 测试本组</button>
+          <div class="cluster-actions">
+            <button class="btn btn-xs btn-soft" type="button" data-action="cluster-cards" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">${uiIcon('layers', 13)} 卡片记本组</button>
+            <button class="btn btn-xs btn-primary" type="button" data-action="cluster-quiz" data-cid="${esc(cl.id)}" data-ctype="${esc(tab)}">${uiIcon('check', 13)} 测试本组</button>
             ${tab === 'custom' ? `
               <button class="btn btn-xs" type="button" data-action="cluster-edit" data-cid="${esc(cl.id)}">编辑</button>
               <button class="btn btn-xs btn-danger" type="button" data-action="cluster-delete" data-cid="${esc(cl.id)}">删</button>
@@ -1332,7 +1430,7 @@ function renderStudyCard(book, words) {
   return `
     <div class="card-study">
       <div class="card-timing-bar">
-        <span class="muted small">🔊 发音时机</span>
+        <span class="muted small" style="display:inline-flex;align-items:center;gap:4px">${uiIcon('volume', 14)} 发音时机</span>
         <div class="seg seg-sm" role="group" aria-label="卡片发音时机">
           <button class="seg-btn ${timing === 'before' ? 'active' : ''}" type="button" data-action="card-speak-timing" data-timing="before">出卡先读</button>
           <button class="seg-btn ${timing === 'after' ? 'active' : ''}" type="button" data-action="card-speak-timing" data-timing="after">作答/翻面后读</button>
@@ -1375,7 +1473,7 @@ function renderStudyCard(book, words) {
       ${book.kind !== 'oral' ? `
         <div class="card" style="margin-top:18px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-            <strong>✍️ 键盘即时默写（不计错题）</strong>
+            <strong style="display:inline-flex;align-items:center;gap:6px">${uiIcon('edit', 14)} 键盘即时默写（不计错题）</strong>
             <div class="seg">
               <button class="seg-btn ${cardState.practiceDir === 'zh2en' ? 'active' : ''}" type="button" data-action="card-pdir" data-dir="zh2en">中文→英文</button>
               <button class="seg-btn ${cardState.practiceDir === 'en2zh' ? 'active' : ''}" type="button" data-action="card-pdir" data-dir="en2zh">英文→中文</button>
@@ -1399,6 +1497,17 @@ function renderStudyCard(book, words) {
 
 // ---------- Study Event Wiring (called after Study view renders) ----------
 export function afterStudyRender(rerender) {
+  const unitSel = document.getElementById('studyUnitSelect');
+  if (unitSel) {
+    unitSel.addEventListener('change', () => {
+      const bid = unitSel.dataset.book || currentStudyBookId;
+      const val = unitSel.value || '';
+      const mode = document.getElementById('flashcard') ? 'card' : 'browse';
+      resetStudyCard();
+      location.hash = `#/study/${encodeURIComponent(bid)}?${new URLSearchParams(Object.assign(val ? { unit: val } : {}, { mode })).toString()}`;
+    });
+  }
+
   const search = document.getElementById('studySearch');
   if (search) {
     const onInput = debounce(() => {

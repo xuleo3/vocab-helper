@@ -2,45 +2,54 @@
 // Dashboard View: Command Center with Daily Ring, SRS & Cloud Status
 // ============================================================
 
-import { overallStats, getVisibleBooks, progress, getSrsSummary } from '../core/store.js';
+import { getState, getBook, overallStats, getVisibleBooks, progress, getSrsSummary } from '../core/store.js';
 import { sceneOverallStats } from '../core/sceneStore.js';
 import { getSyncPass } from '../core/cloud.js';
 import { esc } from '../core/utils.js';
 import { examBadge } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 export function renderDashboard() {
+  const appState = getState();
   const st = overallStats();
   const srs = getSrsSummary();
   const sc = sceneOverallStats();
   const books = getVisibleBooks();
   const today = st.today;
 
+  const ls = appState.lastStudy;
+  const lastBook = ls && ls.bookId ? getBook(ls.bookId) : null;
+  const lastUnit = lastBook && ls.unitId ? lastBook.units.find((u) => u.id === ls.unitId) : null;
+
   const r = 38;
   const circ = 2 * Math.PI * r;
   const offset = circ * (1 - today.pct / 100);
 
   const cards = [
-    { label: '词库总量', value: st.totalWords.toLocaleString(), icon: '📖' },
-    { label: '已掌握', value: st.mastered.toLocaleString(), icon: '✅' },
-    { label: '累计正确率', value: st.answered ? `${st.acc}%` : '—', icon: '🎯' },
-    { label: '完成测试', value: st.testsTaken, icon: '📝' },
-    { label: '待攻克错词', value: st.pendingErrors, icon: '📕' },
-    { label: '经常错词', value: st.freqCount, icon: '🔥' }
+    { label: '词库总量', value: st.totalWords.toLocaleString(), icon: 'books' },
+    { label: '已掌握', value: st.mastered.toLocaleString(), icon: 'check-circle' },
+    { label: '累计正确率', value: st.answered ? `${st.acc}%` : '—', icon: 'target' },
+    { label: '完成测试', value: st.testsTaken, icon: 'edit' },
+    { label: '待攻克错词', value: st.pendingErrors, icon: 'rotate-ccw' },
+    { label: '经常错词', value: st.freqCount, icon: 'flame' }
   ];
 
   const hasPass = !!getSyncPass();
 
   return `
     <section class="home-hero">
-      <div>
-        <span class="eyebrow">VOCAB STUDIO · 今日学习中心</span>
-        <h1>把每一次练习，变成真正记住。</h1>
-        <p>微软神经网络真人级美音 / 英音 · 智能语义判分 · 艾宾浩斯遗忘复习 · 手机电脑智能合并同步。</p>
+      <div class="hero-main">
+        <span class="eyebrow">VOCAB STUDIO · 今日学习</span>
+        <h1>专注每一次记忆，少一点干扰。</h1>
+        <p>微软神经网络真人语音 · 智能语义判分 · 艾宾浩斯遗忘复习 · 离线永久可用。</p>
         <div class="hero-actions">
-          ${st.srsDue > 0
-            ? `<button class="btn btn-success btn-lg" type="button" data-action="start-srs-review">🧠 复习到期词 (${st.srsDue})</button>`
-            : ''}
-          <button class="btn btn-primary btn-lg" type="button" data-action="nav" data-to="test">开始今日测试 →</button>
+          ${lastBook
+            ? `<button class="btn btn-primary btn-lg" type="button" data-action="study-unit" data-book="${esc(lastBook.id)}" data-unit="${esc(lastUnit ? lastUnit.id : '')}">${uiIcon('play', 14)} 继续 ${esc(lastBook.name)}${lastUnit ? ` · ${esc(lastUnit.name)}` : ''}</button>
+               <button class="btn btn-ghost-hero btn-lg" type="button" data-action="nav" data-to="test">开始测试</button>`
+            : (st.srsDue > 0
+              ? `<button class="btn btn-primary btn-lg" type="button" data-action="start-srs-review">${uiIcon('brain', 16)} 复习到期词 (${st.srsDue})</button>
+                 <button class="btn btn-ghost-hero btn-lg" type="button" data-action="nav" data-to="test">开始测试</button>`
+              : `<button class="btn btn-primary btn-lg" type="button" data-action="nav" data-to="test">开始今日测试 ${uiIcon('arrow-right', 15)}</button>`)}
           <button class="btn btn-ghost-hero btn-lg" type="button" data-action="nav" data-to="books">浏览词库</button>
         </div>
       </div>
@@ -54,9 +63,9 @@ export function renderDashboard() {
           <div class="ring-center">${today.pct}%</div>
         </div>
         <div>
-          <div style="font-weight:800;font-size:15px">今日目标 ${today.totalDone} / ${today.goal}</div>
-          <div class="small" style="opacity:.8">学 ${today.studied} · 测 ${today.tested}</div>
-          <div class="hero-streak">${today.streak > 0 ? `🔥 已连续打卡 ${today.streak} 天` : '✨ 今天开启连打纪录'}</div>
+          <div class="ring-title">今日目标 ${today.totalDone} / ${today.goal}</div>
+          <div class="ring-sub">学 ${today.studied} · 测 ${today.tested}</div>
+          <div class="hero-streak">${today.streak > 0 ? `${uiIcon('flame', 13)} 已连续 ${today.streak} 天` : '今天开启连打纪录'}</div>
         </div>
       </div>
     </section>
@@ -64,7 +73,7 @@ export function renderDashboard() {
     <div class="stat-grid">
       ${cards.map((c) => `
         <div class="card stat-card">
-          <div class="stat-icon">${c.icon}</div>
+          <div class="stat-icon">${uiIcon(c.icon, 16)}</div>
           <div class="stat-body">
             <div class="stat-value">${c.value}</div>
             <div class="stat-label">${c.label}</div>
@@ -75,8 +84,8 @@ export function renderDashboard() {
 
     <div class="card srs-banner">
       <div>
-        <div style="font-weight:800;font-size:16px">🧠 艾宾浩斯记忆曲线复习</div>
-        <div class="muted small">根据答对/答错自动按 1天 → 2天 → 4天 → 7天 → 15天 → 30天安排抗遗忘复习，与错题本分级互补。</div>
+        <div class="srs-title">${uiIcon('brain', 16)} 艾宾浩斯记忆曲线复习</div>
+        <div class="muted small">按 1天 → 2天 → 4天 → 7天 → 15天 → 30天自动安排抗遗忘复习，与错题本分级互补。</div>
         <div class="srs-pills">
           <span class="tag tag-amber">待复习 ${srs.due}</span>
           <span class="tag tag-blue">初记 ${srs.learning}</span>
@@ -84,8 +93,8 @@ export function renderDashboard() {
         </div>
       </div>
       <div class="btn-row tight">
-        <button class="btn btn-primary" type="button" data-action="start-srs-review" ${srs.due ? '' : 'disabled'}>
-          ${srs.due ? `立即复习 (${Math.min(srs.due, 40)} 词)` : '今日暂无到期词 ✓'}
+        <button class="btn ${srs.due ? 'btn-primary' : ''}" type="button" data-action="start-srs-review" ${srs.due ? '' : 'disabled'}>
+          ${srs.due ? `立即复习 (${Math.min(srs.due, 40)} 词)` : '今日暂无到期词'}
         </button>
       </div>
     </div>
@@ -93,19 +102,23 @@ export function renderDashboard() {
     <div class="section-title"><h2>快捷入口</h2></div>
     <div class="action-grid">
       <button class="card action-card" type="button" data-action="nav" data-to="study/wanglu">
-        <span class="action-card-title">🎧 王陆连续听写</span>
+        <span class="action-card-icon">${uiIcon('headphones', 17)}</span>
+        <span class="action-card-title">王陆连续听写</span>
         <span class="muted small">盲听 · 英美交替 · 标绿强化</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="study/oral">
-        <span class="action-card-title">💬 16周出国口语</span>
+        <span class="action-card-icon">${uiIcon('message', 17)}</span>
+        <span class="action-card-title">16周出国口语</span>
         <span class="muted small">神经语音跟读 · 遮挡训练</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="scene">
-        <span class="action-card-title">🏞️ 生活场景看图</span>
+        <span class="action-card-icon">${uiIcon('image', 17)}</span>
+        <span class="action-card-title">生活场景看图</span>
         <span class="muted small">${sc.mastered} / ${sc.total} 词 · 18 场景</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="errors">
-        <span class="action-card-title">📕 攻克错题本</span>
+        <span class="action-card-icon">${uiIcon('rotate-ccw', 17)}</span>
+        <span class="action-card-title">攻克错题本</span>
         <span class="muted small">待复习 ${st.pendingErrors} 词 · 星标 ${st.impCount}</span>
       </button>
     </div>

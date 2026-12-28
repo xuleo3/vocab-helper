@@ -11,10 +11,10 @@
 
 import {
   getState, getVisibleBooks, getBook, getBookWords, getUnitWords, getWord,
-  getErrorBook, getErrorBookWords, getErrorBookCounts, ensureErrorBook, newSubErrorBook,
+  getErrorBook, getErrorBookWords, getErrorBookCounts, ensureErrorBook, getErrorMasterTarget,
   getFrequentWords, getImportantWords, getDueReviewWords,
   evaluateAnswer, isCorrect, evaluateEn, acceptAnswerAlias, acceptEnAlias,
-  recordWrongWord, markCorrectWord, bumpWordStats, finishTestStats,
+  recordWrongWord, markCorrectWord, graduateErrorWord, bumpWordStats, finishTestStats,
   sessionKey, saveTestSession, getTestSession, clearTestSession,
   addTestRecord, addActivity, unitNameOf
 } from '../core/store.js';
@@ -22,6 +22,7 @@ import { REVERSE_CAPABLE_BOOKS } from '../core/catalog.js';
 import { speakWord, preloadItems } from '../core/speech.js';
 import { esc, shuffle } from '../core/utils.js';
 import { posBadge, speakBtn, meaningPreview, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 let quiz = null;
 let lastSpokenIdx = -2;
@@ -52,17 +53,17 @@ function renderSetup(params) {
     <div class="page-head">
       <div class="page-head-row">
         <div>
-          <h1>✓ 智能测试</h1>
-          <p class="muted" id="testDesc">看单词写中文（智能语义+近义词判分，已修复括号与词性前缀误判），答错实时进错题本。</p>
+          <h1>智能测试</h1>
+          <p class="muted" id="testDesc">智能语义与近义词判分，答错实时沉淀至分级错题本。</p>
         </div>
-        <button class="btn btn-sm" type="button" data-action="nav" data-to="checkin">📸 打卡记录</button>
+        <button class="btn btn-sm" type="button" data-action="nav" data-to="checkin">${uiIcon('calendar', 14)} 打卡记录</button>
       </div>
     </div>
 
-    <div class="section-title"><h2>① 选择测试范围</h2></div>
+    <div class="section-title"><h2>选择测试范围</h2></div>
     <div class="seg" style="margin-bottom:16px">
       <button class="seg-btn ${preset === 'book' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="book">词库 / 单元</button>
-      <button class="seg-btn ${preset === 'srs' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="srs">🧠 到期复习 (${dueCount})</button>
+      <button class="seg-btn ${preset === 'srs' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="srs">到期复习 (${dueCount})</button>
       <button class="seg-btn ${preset === 'error' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="error">错题本</button>
       <button class="seg-btn ${preset === 'frequent' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="frequent">经常错词</button>
       <button class="seg-btn ${preset === 'important' ? 'active' : ''}" type="button" data-action="test-preset" data-preset="important">重要单词</button>
@@ -83,45 +84,42 @@ function renderSetup(params) {
         <label>选择单元 / 章节</label>
         <select class="input" id="testUnit"><option value="">全部单元</option></select>
       </div>
-      <div class="form-group">
-        <label>错题去向</label>
-        <div class="radio-row">
-          <label class="radio"><input type="radio" name="roundKind" value="r1" checked> 第1次测试 → 第1次错题本</label>
-          <label class="radio"><input type="radio" name="roundKind" value="r2"> 第2次完整测试 → 第2次错题本</label>
-        </div>
-      </div>
       <div class="form-group" id="dirModeWrap" style="display:none">
         <label>测试方向</label>
         <div class="radio-row">
-          <label class="radio"><input type="radio" name="dirMode" value="en2zh" checked> 👀 看词写意（看英文 → 写中文）</label>
-          <label class="radio"><input type="radio" name="dirMode" value="zh2en"> ✍️ 中文写英文（看中文 → 写英文/缩写/全称）</label>
+          <label class="radio"><input type="radio" name="dirMode" value="en2zh" checked> 看词写意（看英文 → 写中文）</label>
+          <label class="radio"><input type="radio" name="dirMode" value="zh2en"> 中文写英文（看中文 → 写英文 / 缩写 / 全称）</label>
         </div>
       </div>
       <div class="form-group" id="listenModeWrap" style="display:none">
         <label>出题方式（王陆语料库）</label>
         <div class="radio-row">
-          <label class="radio"><input type="radio" name="listenMode" value="listen" checked> 🔊 听音写意（只听发音 → 写中文）</label>
-          <label class="radio"><input type="radio" name="listenMode" value="see"> 👀 看词写意（看单词 → 写中文）</label>
+          <label class="radio"><input type="radio" name="listenMode" value="listen" checked> 听音写意（只听发音 → 写中文）</label>
+          <label class="radio"><input type="radio" name="listenMode" value="see"> 看词写意（看单词 → 写中文）</label>
         </div>
       </div>
+      <p class="muted small" style="margin:2px 0 10px">错词自动统一归入该词库错题本；连续答对 <b>${getErrorMasterTarget()}</b> 次后自动标记「已彻底攻克」并归档。</p>
       <div id="testModeWrap"></div>
     `;
   } else if (preset === 'srs') {
     html += `<p class="muted" style="margin:0">当前共有 <b>${dueCount}</b> 个艾宾浩斯遗忘曲线到期单词，系统会优先抽出遗忘风险最高的词。</p>`;
   } else if (preset === 'error') {
-    const pendingBooks = st.errorBooks.filter((eb) => getErrorBookCounts(eb).pending > 0);
+    const pendingBooks = st.errorBooks.filter((eb) => getErrorBookCounts(eb).active > 0);
     if (pendingBooks.length) {
       html += `
         <div class="form-group">
           <label>选择错题本</label>
           <select class="input" id="testErrorBook">
-            ${pendingBooks.map((eb) => `<option value="${esc(eb.id)}">${esc(eb.name)}（待复习 ${getErrorBookCounts(eb).pending} 词）</option>`).join('')}
+            ${pendingBooks.map((eb) => {
+              const c = getErrorBookCounts(eb);
+              return `<option value="${esc(eb.id)}">${esc(eb.name)}（待巩固 ${c.active} 词：待复习 ${c.pending} · 巩固中 ${c.consolidating}）</option>`;
+            }).join('')}
           </select>
         </div>
         <div id="testModeWrap"></div>
       `;
     } else {
-      html += '<p class="muted" style="margin:0">目前没有待复习的错题本 🎉</p>';
+      html += '<p class="muted" style="margin:0">目前没有待巩固的错题，所有错词都已攻克！</p>';
     }
   } else if (preset === 'frequent') {
     html += `<p class="muted" style="margin:0">经常错词本当前有 <b>${Object.keys(st.frequent.words).length}</b> 个单词。</p>`;
@@ -132,7 +130,7 @@ function renderSetup(params) {
   html += `
     </div>
 
-    <div class="section-title"><h2>② 出题选项</h2></div>
+    <div class="section-title"><h2>出题选项</h2></div>
     <div class="card form-card">
       <div class="form-group"><label class="check"><input type="checkbox" id="optShuffle" checked> 乱序出题</label></div>
       <div class="form-group"><label class="check"><input type="checkbox" id="optShowPhonetic" checked> 显示音标</label></div>
@@ -146,7 +144,7 @@ function renderSetup(params) {
         </select>
       </div>
       <div class="btn-row">
-        <button class="btn btn-primary btn-lg" type="button" data-action="start-test" data-preset="${esc(preset)}">开始测试 🚀</button>
+        <button class="btn btn-primary btn-lg" type="button" data-action="start-test" data-preset="${esc(preset)}">开始测试 ${uiIcon('arrow-right', 15)}</button>
       </div>
     </div>
   `;
@@ -272,6 +270,23 @@ function renderQuiz() {
       if (ev && ev.accepted) html += '<div class="quiz-note ok">✓ 已记住该英文写法。</div>';
     }
 
+    if (ok && quiz.lastMasterProgress && quiz.lastMasterProgress.inErrorBook) {
+      const mp = quiz.lastMasterProgress;
+      if (mp.graduated) {
+        html += `<div class="quiz-note ok">✓ 连续答对达标（${mp.streak}/${mp.target}），已彻底攻克并移出错题待测！</div>`;
+      } else {
+        html += `
+          <div class="answer-correction" style="border-color:var(--amber-border);background:var(--amber-soft)">
+            <div>
+              <b style="color:var(--amber-text)">错词巩固进度 ${mp.streak} / ${mp.target}</b>
+              <div class="muted small">再连续答对 ${mp.target - mp.streak} 次即自动彻底攻克并归档；若已完全背熟可直接斩词。</div>
+            </div>
+            <button class="btn btn-sm btn-soft" type="button" data-action="quiz-graduate-word" data-eb="${esc(mp.ebId || '')}" data-wid="${esc(w.id)}">彻底掌握（移出）</button>
+          </div>
+        `;
+      }
+    }
+
     const inImp = !!(st.important.words && st.important.words[w.id]);
     html += `
       <div class="btn-row">
@@ -361,7 +376,7 @@ export function afterTestRender(params = {}) {
   }
   const unitSel = document.getElementById('testUnit');
   if (unitSel) unitSel.addEventListener('change', () => updateResumeSection(params));
-  document.querySelectorAll('input[name="roundKind"], input[name="dirMode"], input[name="listenMode"]').forEach((r) => {
+  document.querySelectorAll('input[name="dirMode"], input[name="listenMode"]').forEach((r) => {
     r.addEventListener('change', () => updateResumeSection(params));
   });
   const ebSel = document.getElementById('testErrorBook');
@@ -437,13 +452,12 @@ function readCurrentSetupScope(preset) {
   if (preset === 'book') {
     const bookId = document.getElementById('testBook')?.value || '';
     const unitId = document.getElementById('testUnit')?.value || '';
-    const kind = document.querySelector('input[name="roundKind"]:checked')?.value || 'r1';
     const bk = getBook(bookId);
     const isListen = !!(bk && bk.kind === 'listening');
     const listen = isListen && (document.querySelector('input[name="listenMode"]:checked')?.value !== 'see');
     const reverse = !isListen && REVERSE_CAPABLE_BOOKS.has(bookId) &&
       (document.querySelector('input[name="dirMode"]:checked')?.value === 'zh2en');
-    return { preset: 'book', bookId, unitId, kind, listen, reverse };
+    return { preset: 'book', bookId, unitId, kind: 'main', listen, reverse };
   }
   if (preset === 'error') {
     const parentEbId = document.getElementById('testErrorBook')?.value || '';
@@ -468,7 +482,7 @@ function updateResumeSection(params) {
     total = scope.unitId ? getUnitWords(scope.bookId, scope.unitId).length : getBookWords(scope.bookId).length;
   } else if (preset === 'error' && scope.parentEbId) {
     const eb = getErrorBook(scope.parentEbId);
-    total = eb ? getErrorBookCounts(eb).pending : 0;
+    total = eb ? getErrorBookCounts(eb).active : 0;
   }
   if (saved && saved.scope && saved.scope.wordIds && saved.scope.wordIds.length) {
     total = saved.scope.wordIds.length;
@@ -512,17 +526,16 @@ export function buildQuiz(words, scope, onNavigate) {
 
   if (!scope.targetEbId) {
     if (scope.preset === 'book') {
-      const eb = ensureErrorBook({ bookId: scope.bookId, kind: scope.kind || 'r1', parentId: scope.parentId || null });
+      const eb = ensureErrorBook({ bookId: scope.bookId });
       scope.targetEbId = eb.id;
-      scope.masterIn = null;
+      scope.masterIn = eb.id;
       scope.ebName = eb.name;
     } else if (scope.preset === 'error' || scope.preset === 'retest') {
-      const parent = getErrorBook(scope.parentEbId);
+      const parent = getErrorBook(scope.parentEbId) || (scope.bookId ? ensureErrorBook({ bookId: scope.bookId }) : null);
       if (parent) {
-        const child = newSubErrorBook(parent.id);
-        scope.targetEbId = child.id;
+        scope.targetEbId = parent.id;
         scope.masterIn = parent.id;
-        scope.ebName = child.name;
+        scope.ebName = parent.name;
       }
     } else if (scope.preset === 'frequent') {
       scope.ebName = '经常错词本';
@@ -560,6 +573,7 @@ export function buildQuiz(words, scope, onNavigate) {
     lastCorrect: false,
     lastEv: null,
     lastInput: '',
+    lastMasterProgress: null,
     scope,
     resultBookName: '',
     showPhonetic: scope.showPhonetic !== false,
@@ -675,18 +689,18 @@ export function submitQuizAnswer(rerender) {
   else quiz.wrong++;
 
   const sc = quiz.scope;
+  quiz.lastMasterProgress = null;
   if (ok) {
-    markCorrectWord(w.id, sc.masterIn || null);
+    quiz.lastMasterProgress = markCorrectWord(w.id, sc.masterIn || null);
   } else {
     if (sc.preset === 'frequent') {
       bumpWordStats(w.id);
     } else if (sc.preset === 'important' || sc.preset === 'srs') {
-      const eb = recordWrongWord({ bookId: w.bookId, kind: 'r1', wid: w.id, missedSenses });
+      const eb = recordWrongWord({ bookId: w.bookId, wid: w.id, missedSenses });
       rec.errorBookId = eb ? eb.id : null;
     } else {
       const eb = recordWrongWord({
-        bookId: sc.bookId, kind: sc.kind, parentId: sc.parentId || null,
-        targetEbId: sc.targetEbId, wid: w.id, missedSenses
+        bookId: sc.bookId, targetEbId: sc.targetEbId, wid: w.id, missedSenses
       });
       rec.errorBookId = eb ? eb.id : null;
     }
@@ -750,10 +764,24 @@ export function moveQuizQuestion(delta, rerender) {
     quiz.lastEv = r.ev;
     quiz.lastInput = r.input;
     quiz.lastCorrect = r.correct;
+    quiz.lastMasterProgress = null;
   } else {
     quiz.revealed = false;
+    quiz.lastMasterProgress = null;
   }
   rerender();
+}
+
+export function graduateCurrentQuizWord(ebId, wid, rerender) {
+  if (!ebId || !wid) return;
+  if (graduateErrorWord(ebId, wid)) {
+    if (quiz && quiz.lastMasterProgress) {
+      quiz.lastMasterProgress.graduated = true;
+      quiz.lastMasterProgress.streak = quiz.lastMasterProgress.target;
+    }
+    toast('已彻底掌握并移出错题待测 ✓', 'success');
+    if (rerender) rerender();
+  }
 }
 
 export function finishQuiz(onNavigate) {
@@ -795,7 +823,7 @@ export function retestQuizWrong(onNavigate) {
   buildQuiz(words, {
     preset: 'retest',
     bookId: quiz.scope.bookId,
-    kind: 'sub',
+    kind: 'main',
     parentEbId: quiz.scope.parentEbId || quiz.scope.resultEbId,
     shuffle: true,
     count: 'all',
@@ -815,7 +843,7 @@ export function launchErrorBookQuiz(ebId, onNavigate) {
   buildQuiz(words, {
     preset: 'error',
     bookId: eb.bookId,
-    kind: 'sub',
+    kind: 'main',
     parentEbId: eb.id,
     shuffle: true,
     count: 'all',
@@ -834,7 +862,7 @@ export function launchErrorBookUnitQuiz(ebId, unitName, onNavigate) {
   buildQuiz(words, {
     preset: 'error',
     bookId: eb.bookId,
-    kind: 'sub',
+    kind: 'main',
     parentEbId: eb.id,
     shuffle: true,
     count: 'all',

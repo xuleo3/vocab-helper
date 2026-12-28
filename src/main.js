@@ -3,7 +3,7 @@
 // ============================================================
 
 import {
-  initStore, getState, getWord, getBook, setSettings, setTheme,
+  initStore, getState, getWord, getBook, setSettings, setTheme, setUiStyle, recordLastStudy,
   markMastered, toggleFrequent, toggleImportant, getFrequentWords, getImportantWords
 } from './core/store.js';
 import { initSceneStore } from './core/sceneStore.js';
@@ -14,6 +14,7 @@ import { initAutoSync } from './core/cloud.js';
 import { initPwa } from './core/pwa.js';
 import { isTypingTarget } from './core/utils.js';
 import { closeModal, toast } from './ui/components.js';
+import { uiIcon } from './ui/icons.js';
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderBooks, openImportModal, confirmDeleteBook } from './views/books.js';
@@ -31,13 +32,14 @@ import {
 } from './views/study.js';
 import {
   renderTest, afterTestRender, getActiveQuiz, buildQuiz,
-  startConfiguredTest, submitQuizAnswer, acceptQuizAnswer,
+  startConfiguredTest, submitQuizAnswer, acceptQuizAnswer, graduateCurrentQuizWord,
   moveQuizQuestion, finishQuiz, retestQuizWrong,
   launchErrorBookQuiz, launchErrorBookUnitQuiz, launchSrsDueQuiz
 } from './views/test.js';
 import {
   renderErrors, openErrorBookModal, openFrequentModal, openImportantModal,
-  handleClearErrorBook, handleRemoveErrorWord, handleRemoveFrequent, handleRemoveImportant
+  handleClearErrorBook, handleRemoveErrorWord, handleGraduateErrorWord, handleReopenErrorWord,
+  handleRemoveFrequent, handleRemoveImportant
 } from './views/errors.js';
 import {
   renderScene, afterSceneRender, handleSceneAction, handleSceneEnterKey
@@ -90,6 +92,9 @@ function scrollToTopInstant() {
 
 export function navigate(view, params = {}) {
   if (view !== 'study') stopContinuousPlayer();
+  if (view === 'study' && params && params.book) {
+    recordLastStudy(params.book, params.unit || '');
+  }
   const targetHash = buildHash(view, params);
   if (location.hash === targetHash) {
     currentRoute = { view, params };
@@ -103,6 +108,12 @@ export function navigate(view, params = {}) {
 function render() {
   const app = document.getElementById('app');
   if (!app) return;
+
+  if (currentRoute.view !== 'study') {
+    stopContinuousPlayer();
+    const fl = document.getElementById('floatingRoot');
+    if (fl) fl.innerHTML = '';
+  }
 
   let html = '';
   switch (currentRoute.view) {
@@ -130,7 +141,7 @@ function syncNavHighlight() {
   const themeBtn = document.getElementById('themeToggle');
   if (themeBtn) {
     const dark = getState().settings.theme === 'dark';
-    themeBtn.textContent = dark ? '☀️' : '🌙';
+    themeBtn.innerHTML = uiIcon(dark ? 'sun' : 'moon', 16);
   }
 }
 
@@ -143,15 +154,23 @@ function afterRender() {
   }
 }
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
+function applyAppearance() {
+  const s = getState().settings || {};
+  const theme = s.theme === 'dark' ? 'dark' : 'light';
+  const uiStyle = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('data-ui', uiStyle);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute('content', theme === 'dark' ? '#0a0b0e' : (uiStyle === 'paper' ? '#f8f5ee' : (uiStyle === 'classic' ? '#4f46e5' : '#f5f6f8')));
+  }
   syncNavHighlight();
 }
 
 function toggleTheme() {
   const next = getState().settings.theme === 'dark' ? 'light' : 'dark';
   setTheme(next);
-  applyTheme(next);
+  applyAppearance();
   if (currentRoute.view === 'settings') render();
 }
 
@@ -171,6 +190,15 @@ function dispatchAction(action, el) {
       closeModal(); break;
     case 'toggle-theme':
       toggleTheme(); break;
+    case 'set-ui-style': {
+      const style = el.dataset.style || 'minimal';
+      setUiStyle(style);
+      applyAppearance();
+      const names = { minimal: 'Apple 极简黑白', paper: '暖纸书卷护眼', classic: '经典靛蓝（原版）' };
+      toast(`已切换界面风格：${names[style] || style}`, 'success');
+      if (currentRoute.view === 'settings') render();
+      break;
+    }
 
     // Speech
     case 'speak': {
@@ -210,6 +238,35 @@ function dispatchAction(action, el) {
       resetStudyCard();
       navigate('study', { book: el.dataset.book, unit: el.dataset.unit || '', mode: currentRoute.params.mode || 'browse' });
       break;
+    case 'study-unit-group': {
+      const gid = el.dataset.gid || '';
+      const bid = el.dataset.book || currentRoute.params.book || '';
+      if (gid === '__all__') {
+        resetStudyCard();
+        navigate('study', { book: bid, unit: '', mode: currentRoute.params.mode || 'browse' });
+      } else if (el.dataset.firstUnit) {
+        resetStudyCard();
+        navigate('study', { book: bid, unit: el.dataset.firstUnit, mode: currentRoute.params.mode || 'browse' });
+      }
+      break;
+    }
+    case 'study-unit-step': {
+      const bid = el.dataset.book || currentRoute.params.book || '';
+      const bk = getBook(bid);
+      if (!bk || !bk.units.length) break;
+      const curU = currentRoute.params.unit || '';
+      const curIdx = curU ? bk.units.findIndex((u) => u.id === curU) : -1;
+      const delta = Number(el.dataset.delta) || 0;
+      const nextIdx = curIdx < 0
+        ? (delta > 0 ? 0 : bk.units.length - 1)
+        : Math.max(0, Math.min(bk.units.length - 1, curIdx + delta));
+      const targetU = bk.units[nextIdx];
+      if (targetU) {
+        resetStudyCard();
+        navigate('study', { book: bid, unit: targetU.id, mode: currentRoute.params.mode || 'browse' });
+      }
+      break;
+    }
     case 'study-page':
       setBrowsePage(el.dataset.page);
       render();
@@ -358,6 +415,8 @@ function dispatchAction(action, el) {
       submitQuizAnswer(render); break;
     case 'accept-answer':
       acceptQuizAnswer(render); break;
+    case 'quiz-graduate-word':
+      graduateCurrentQuizWord(el.dataset.eb, el.dataset.wid, render); break;
     case 'prev-question':
       moveQuizQuestion(-1, render); break;
     case 'next-question':
@@ -371,10 +430,12 @@ function dispatchAction(action, el) {
     case 'test-errorbook':
       launchErrorBookQuiz(el.dataset.eb, navigate); break;
     case 'view-errorbook':
-      openErrorBookModal(el.dataset.eb); break;
+      openErrorBookModal(el.dataset.eb, '', 'active'); break;
     case 'view-eb-unit':
     case 'filter-eb-unit':
-      openErrorBookModal(el.dataset.eb, el.dataset.unit || ''); break;
+      openErrorBookModal(el.dataset.eb, el.dataset.unit || '', el.dataset.status || 'active'); break;
+    case 'filter-eb-status':
+      openErrorBookModal(el.dataset.eb, el.dataset.unit || '', el.dataset.status || 'active'); break;
     case 'retest-eb-unit':
       closeModal();
       launchErrorBookUnitQuiz(el.dataset.eb, el.dataset.unit || '', navigate);
@@ -387,7 +448,11 @@ function dispatchAction(action, el) {
     case 'clear-errorbook':
       handleClearErrorBook(el.dataset.eb, render); break;
     case 'remove-error-word':
-      handleRemoveErrorWord(el.dataset.eb, el.dataset.wid, render); break;
+      handleRemoveErrorWord(el.dataset.eb, el.dataset.wid, render, el.dataset.unit || '', el.dataset.status || 'active'); break;
+    case 'graduate-error-word':
+      handleGraduateErrorWord(el.dataset.eb, el.dataset.wid, render, el.dataset.unit || '', el.dataset.status || 'active'); break;
+    case 'reopen-error-word':
+      handleReopenErrorWord(el.dataset.eb, el.dataset.wid, render, el.dataset.unit || '', el.dataset.status || 'active'); break;
     case 'test-frequent':
       buildQuiz(getFrequentWords(), { preset: 'frequent', shuffle: true, count: 'all', showPhonetic: true, scopeLabel: '经常错词本' }, navigate); break;
     case 'view-frequent':
@@ -556,8 +621,11 @@ function bindGlobalEvents() {
   // Live Voice Status Pill
   onVoiceStatus((info) => {
     const pill = document.getElementById('voiceStatusPill');
+    const txt = document.getElementById('voicePillText');
     if (!pill) return;
-    pill.textContent = info.label;
+    const clean = String(info.label || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, '').trim() || '语音就绪';
+    if (txt) txt.textContent = clean;
+    else pill.textContent = clean;
     pill.classList.toggle('ready', !!info.localTtsAvailable);
   });
 
@@ -575,10 +643,13 @@ function bootstrap() {
   initStore();
   initSceneStore();
   initPwa();
-  applyTheme(getState().settings.theme);
+  applyAppearance();
   bindGlobalEvents();
 
   currentRoute = parseHash();
+  if (currentRoute.view === 'study' && currentRoute.params && currentRoute.params.book) {
+    recordLastStudy(currentRoute.params.book, currentRoute.params.unit || '');
+  }
   render();
 
   probeCapabilities();

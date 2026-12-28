@@ -5,6 +5,7 @@
 import { getState, getTestRecords, getVisibleBooks, setSettings, todayStats } from '../core/store.js';
 import { esc, fmtTime } from '../core/utils.js';
 import { modal, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 import { POSTER_THEMES, renderCheckinPreviewHtml, saveCheckinPng } from '../ui/poster.js';
 
 let activeRecord = null;
@@ -18,8 +19,8 @@ export function renderCheckin() {
     <div class="page-head">
       <div class="page-head-row">
         <div>
-          <h1>📸 学习打卡海报</h1>
-          <p class="muted">每次完成测试后自动按单元汇总，支持切换 3 套高颜值海报配色并导出高清 PNG。</p>
+          <h1>学习打卡海报</h1>
+          <p class="muted">每次完成测试后自动按单元汇总，支持切换 3 套配色并导出高清 PNG。</p>
         </div>
         <div class="seg" aria-label="默认海报配色">
           ${POSTER_THEMES.map((t) => `
@@ -53,8 +54,8 @@ export function renderCheckin() {
           </div>
           <div class="muted small">最近成绩：答对 ${r.correct} / ${r.total} · 正确率 <b class="checkin-rec-acc">${acc}%</b> · 共测 ${u.count} 次</div>
           <div class="btn-row">
-            <button class="btn btn-sm btn-primary" type="button" data-action="checkin-preview" data-idx="${u.latestIdx}">👁️ 预览海报</button>
-            <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${u.latestIdx}">💾 保存 PNG</button>
+            <button class="btn btn-sm btn-primary" type="button" data-action="checkin-preview" data-idx="${u.latestIdx}">预览海报</button>
+            <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${u.latestIdx}">${uiIcon('download', 14)} 保存 PNG</button>
           </div>
         </div>
       `;

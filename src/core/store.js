@@ -39,10 +39,12 @@ export function defaultSettings() {
     oralGap: 1.5,
     polysemy: 'lenient',
     freqThreshold: 2,
+    errorMasterStreak: 2,         // 1 | 2 | 3 consecutive correct answers to graduate error words
     autoMaster: true,
     dailyGoal: 30,
     cloudOrigin: '',              // '' = default https://vocab-helper-blond.vercel.app
     posterTheme: 'indigo',        // 'indigo' | 'emerald' | 'midnight'
+    uiStyle: 'minimal',           // 'minimal' | 'paper' | 'classic'
     theme: 'light'
   };
 }
@@ -69,6 +71,7 @@ function defaultState() {
     settings: defaultSettings(),
     sync: { lastSavedAt: 0, localChangedAt: 0, dirty: false },
     stats: { testsTaken: 0, answered: 0, correct: 0, startDate: Date.now() },
+    lastStudy: null,              // { bookId, unitId, at }
     activity: []
   };
 }
@@ -106,6 +109,7 @@ function migrateLegacyState(rawObj) {
   // Ensure default voice is AvaNeural US unless user explicitly chose a neural voice
   if (!mergedSettings.voiceId) mergedSettings.voiceId = 'en-US-AvaNeural';
   if (!mergedSettings.accent) mergedSettings.accent = 'en-US';
+  if (!['minimal', 'paper', 'classic'].includes(mergedSettings.uiStyle)) mergedSettings.uiStyle = 'minimal';
 
   // Seed SRS lazily from existing mastered words if SRS is empty
   const srs = Object.assign({}, rawObj.srs || {});
@@ -117,12 +121,15 @@ function migrateLegacyState(rawObj) {
     }
   }
 
+  const errStreak = Math.max(1, Math.min(3, Number(mergedSettings.errorMasterStreak) || 2));
+  mergedSettings.errorMasterStreak = errStreak;
+
   return Object.assign(base, {
     customBooks,
     customWords,
     wordOverrides: Object.assign({}, rawObj.wordOverrides || {}),
     customClusters: Array.isArray(rawObj.customClusters) ? rawObj.customClusters.slice() : [],
-    errorBooks: Array.isArray(rawObj.errorBooks) ? rawObj.errorBooks : [],
+    errorBooks: consolidateErrorBooks(Array.isArray(rawObj.errorBooks) ? rawObj.errorBooks : [], errStreak),
     frequent: rawObj.frequent && rawObj.frequent.words ? rawObj.frequent : { words: {} },
     wangluGreen: Object.assign({}, rawObj.wangluGreen || {}),
     important: rawObj.important && rawObj.important.words ? rawObj.important : { words: {} },
@@ -137,6 +144,7 @@ function migrateLegacyState(rawObj) {
     settings: mergedSettings,
     sync: Object.assign(base.sync, rawObj.sync || {}),
     stats: Object.assign(base.stats, rawObj.stats || {}),
+    lastStudy: rawObj.lastStudy && rawObj.lastStudy.bookId ? rawObj.lastStudy : null,
     activity: Array.isArray(rawObj.activity) ? rawObj.activity : []
   });
 }
@@ -353,58 +361,145 @@ export function getUnitIdByName(bookId, name) {
   return u ? u.id : '';
 }
 
-// ---------- Error Books ----------
+// ---------- Unified Error Books & 3-Stage Graduation ----------
+// Stages:
+//   pending:       !mastered && correctStreak === 0 (待复习)
+//   consolidating: !mastered && correctStreak > 0   (巩固中, e.g. 1/2)
+//   mastered:      !!mastered                       (已彻底攻克，归档)
+
+export function getErrorMasterTarget() {
+  const st = getState();
+  return Math.max(1, Math.min(3, Number(st.settings && st.settings.errorMasterStreak) || 2));
+}
+
+function consolidateErrorBooks(rawList, targetStreak = 2) {
+  if (!Array.isArray(rawList) || !rawList.length) return [];
+  const byBook = new Map();
+  const order = [];
+
+  for (const eb of rawList) {
+    if (!eb || typeof eb !== 'object') continue;
+    const bid = eb.bookId || 'general';
+    let target = byBook.get(bid);
+    if (!target) {
+      const bk = getBuiltinBook(bid);
+      const cleanName = bk ? `${bk.name} · 错题本` : String(eb.name || '错题本').replace(/\s*·\s*第\d+[次轮].*$/, '') + (String(eb.name || '').includes('错题本') ? '' : ' · 错题本');
+      target = {
+        id: eb.id || uid('eb'),
+        bookId: bid,
+        parentId: null,
+        kind: 'main',
+        name: cleanName,
+        round: 1,
+        words: {},
+        createdAt: Number(eb.createdAt) || Date.now()
+      };
+      byBook.set(bid, target);
+      order.push(target);
+    } else if (eb.kind === 'main' && target.kind !== 'main') {
+      target.id = eb.id;
+    }
+
+    const srcWords = eb.words || {};
+    for (const wid of Object.keys(srcWords)) {
+      const sw = srcWords[wid];
+      if (!sw) continue;
+      const lw = target.words[wid];
+      const swStreak = Number(sw.correctStreak) || (sw.mastered ? targetStreak : 0);
+      if (!lw) {
+        target.words[wid] = {
+          wrongCount: Number(sw.wrongCount) || 1,
+          missedSenses: Array.isArray(sw.missedSenses) ? sw.missedSenses.slice() : [],
+          firstAt: Number(sw.firstAt) || Date.now(),
+          lastAt: Number(sw.lastAt) || Date.now(),
+          correctStreak: swStreak,
+          mastered: !!sw.mastered,
+          lastCorrectAt: Number(sw.lastCorrectAt) || 0,
+          graduatedAt: Number(sw.graduatedAt) || (sw.mastered ? (Number(sw.lastAt) || Date.now()) : 0)
+        };
+      } else {
+        const sLast = Number(sw.lastAt) || 0;
+        const lLast = Number(lw.lastAt) || 0;
+        const mergedMastered = sLast > lLast ? !!sw.mastered : (lLast > sLast ? !!lw.mastered : (!!lw.mastered && !!sw.mastered));
+        const mergedStreak = mergedMastered
+          ? Math.max(lw.correctStreak || 0, swStreak, targetStreak)
+          : Math.min(targetStreak - 1, Math.max(lw.correctStreak || 0, swStreak));
+        const senses = Array.from(new Set([...(lw.missedSenses || []), ...(Array.isArray(sw.missedSenses) ? sw.missedSenses : [])]));
+        target.words[wid] = {
+          wrongCount: Math.max(lw.wrongCount || 1, Number(sw.wrongCount) || 1),
+          missedSenses: senses,
+          firstAt: Math.min(lw.firstAt || Date.now(), Number(sw.firstAt) || Date.now()),
+          lastAt: Math.max(lLast, sLast),
+          correctStreak: mergedStreak,
+          mastered: mergedMastered,
+          lastCorrectAt: Math.max(lw.lastCorrectAt || 0, Number(sw.lastCorrectAt) || 0),
+          graduatedAt: mergedMastered ? Math.max(lw.graduatedAt || 0, Number(sw.graduatedAt) || 0) : 0
+        };
+      }
+    }
+  }
+
+  return order.filter((b) => Object.keys(b.words).length > 0);
+}
+
 export function getErrorBook(id) {
   return getState().errorBooks.find((b) => b.id === id) || null;
 }
 
-export function childrenOf(ebId) {
-  return getState().errorBooks.filter((b) => b.parentId === ebId);
+export function getUnifiedErrorBookForBook(bookId) {
+  if (!bookId) return null;
+  return getState().errorBooks.find((b) => b.bookId === bookId) || null;
 }
 
-export function getErrorBookWords(eb, pendingOnly = false) {
+export function childrenOf() {
+  return [];
+}
+
+export function getErrorBookWords(eb, activeOnly = false) {
   if (!eb || !eb.words) return [];
-  return Object.keys(eb.words)
-    .filter((id) => !pendingOnly || !eb.words[id].mastered)
-    .map((id) => getWord(id))
-    .filter(Boolean);
+  const entries = Object.keys(eb.words)
+    .filter((id) => !activeOnly || !eb.words[id].mastered)
+    .map((id) => ({ id, e: eb.words[id], w: getWord(id) }))
+    .filter((x) => !!x.w);
+  if (activeOnly) {
+    // Pending (streak 0) first, then consolidating, ordered by wrongCount desc
+    entries.sort((a, b) => {
+      const sa = (a.e.correctStreak || 0) > 0 ? 1 : 0;
+      const sb = (b.e.correctStreak || 0) > 0 ? 1 : 0;
+      if (sa !== sb) return sa - sb;
+      return (b.e.wrongCount || 0) - (a.e.wrongCount || 0);
+    });
+  }
+  return entries.map((x) => x.w);
 }
 
 export function getErrorBookCounts(eb) {
   const entries = eb && eb.words ? Object.values(eb.words) : [];
-  const mastered = entries.filter((e) => !!e.mastered).length;
-  return { total: entries.length, mastered, pending: entries.length - mastered };
+  let pending = 0;
+  let consolidating = 0;
+  let mastered = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e && e.mastered) mastered++;
+    else if (e && (e.correctStreak || 0) > 0) consolidating++;
+    else pending++;
+  }
+  return { total: entries.length, pending, consolidating, active: pending + consolidating, mastered };
 }
 
-function childRound(parent) {
-  const base = ((parent && parent.round) || 0) + 1;
-  const existing = childrenOf(parent.id).reduce((m, c) => Math.max(m, c.round || 1), 0) + 1;
-  return Math.max(base, existing);
-}
-
-function errorBookName(book, kind, parent) {
-  const bn = book ? book.name : '词库';
-  if (kind === 'r1') return `${bn} · 第1次错题本`;
-  if (kind === 'r2') return `${bn} · 第2次错题本`;
-  if (kind === 'sub' && parent) return `${parent.name} · 第${childRound(parent)}轮`;
-  return `${bn} · 错题本`;
-}
-
-export function ensureErrorBook({ bookId, kind, parentId = null }) {
+export function ensureErrorBook({ bookId }) {
   const st = getState();
-  let eb = st.errorBooks.find(
-    (b) => b.bookId === bookId && b.kind === kind && (b.parentId || null) === (parentId || null)
-  );
+  const bid = bookId || 'general';
+  let eb = st.errorBooks.find((b) => b.bookId === bid);
   if (!eb) {
-    const book = getBook(bookId);
-    const parent = parentId ? getErrorBook(parentId) : null;
+    const book = getBook(bid);
     eb = {
       id: uid('eb'),
-      bookId,
-      parentId: parentId || null,
-      kind,
-      name: errorBookName(book, kind, parent),
-      round: kind === 'sub' ? (parent ? childRound(parent) : 1) : (kind === 'r1' ? 1 : 2),
+      bookId: bid,
+      parentId: null,
+      kind: 'main',
+      name: `${book ? book.name : '词库'} · 错题本`,
+      round: 1,
       words: {},
       createdAt: Date.now()
     };
@@ -415,39 +510,26 @@ export function ensureErrorBook({ bookId, kind, parentId = null }) {
 }
 
 export function newSubErrorBook(parentId) {
-  const st = getState();
-  const parent = getErrorBook(parentId);
-  const round = parent ? childRound(parent) : 1;
-  const eb = {
-    id: uid('eb'),
-    bookId: parent ? parent.bookId : null,
-    parentId: parentId || null,
-    kind: 'sub',
-    name: `${parent ? parent.name : '错题本'} · 第${round}轮`,
-    round,
-    words: {},
-    createdAt: Date.now()
-  };
-  st.errorBooks.push(eb);
-  save();
-  return eb;
+  return getErrorBook(parentId) || ensureErrorBook({ bookId: 'general' });
 }
 
-export function recordWrongWord({ wid, bookId, kind, parentId, targetEbId, missedSenses = [] }) {
+export function recordWrongWord({ wid, bookId, targetEbId, missedSenses = [] }) {
   const w = getWord(wid);
   if (!w) return null;
   const st = getState();
-  const eb = targetEbId
-    ? getErrorBook(targetEbId)
-    : (bookId ? ensureErrorBook({ bookId, kind: kind || 'r1', parentId: parentId || null }) : null);
+  const resolvedBookId = bookId || w.bookId || 'general';
+  const eb = (targetEbId && getErrorBook(targetEbId)) || ensureErrorBook({ bookId: resolvedBookId });
   const now = Date.now();
   if (eb) {
     const entry = eb.words[wid] || (eb.words[wid] = {
-      wrongCount: 0, missedSenses: [], firstAt: now, lastAt: now, mastered: false
+      wrongCount: 0, missedSenses: [], firstAt: now, lastAt: now,
+      correctStreak: 0, mastered: false, lastCorrectAt: 0, graduatedAt: 0
     });
-    entry.wrongCount++;
+    entry.wrongCount = (entry.wrongCount || 0) + 1;
     entry.lastAt = now;
+    entry.correctStreak = 0; // Reset consolidation streak on miss (resurrect if archived!)
     entry.mastered = false;
+    entry.graduatedAt = 0;
     missedSenses.forEach((mi) => { if (!entry.missedSenses.includes(mi)) entry.missedSenses.push(mi); });
   }
   const ws = st.wordStats[wid] || (st.wordStats[wid] = { wrongCount: 0, firstAt: now, lastAt: now });
@@ -466,14 +548,62 @@ export function recordWrongWord({ wid, bookId, kind, parentId, targetEbId, misse
 export function markCorrectWord(wid, masterInBookId = null) {
   const st = getState();
   const now = Date.now();
-  if (st.settings.autoMaster) st.mastered[wid] = now;
-  if (masterInBookId) {
-    const p = getErrorBook(masterInBookId);
-    if (p && p.words[wid]) p.words[wid].mastered = true;
+  const target = getErrorMasterTarget();
+  const w = getWord(wid);
+  const eb = (masterInBookId && getErrorBook(masterInBookId)) || (w && w.bookId ? getUnifiedErrorBookForBook(w.bookId) : null);
+  let info = { inErrorBook: false, graduated: false, streak: 0, target, ebId: eb ? eb.id : null };
+
+  if (eb && eb.words && eb.words[wid]) {
+    const entry = eb.words[wid];
+    if (!entry.mastered) {
+      entry.correctStreak = (Number(entry.correctStreak) || 0) + 1;
+      entry.lastCorrectAt = now;
+      if (entry.correctStreak >= target) {
+        entry.mastered = true;
+        entry.graduatedAt = now;
+        info = { inErrorBook: true, graduated: true, streak: entry.correctStreak, target, ebId: eb.id };
+      } else {
+        info = { inErrorBook: true, graduated: false, streak: entry.correctStreak, target, ebId: eb.id };
+      }
+    } else {
+      info = { inErrorBook: true, graduated: true, streak: entry.correctStreak || target, target, ebId: eb.id };
+    }
   }
+
+  if (st.settings.autoMaster) st.mastered[wid] = now;
   recordReview(st.srs, wid, true, now);
   logDaily('test', true);
   save();
+  return info;
+}
+
+export function graduateErrorWord(ebId, wid) {
+  const st = getState();
+  const eb = getErrorBook(ebId);
+  if (!eb || !eb.words || !eb.words[wid]) return false;
+  const now = Date.now();
+  const target = getErrorMasterTarget();
+  const entry = eb.words[wid];
+  entry.mastered = true;
+  entry.correctStreak = Math.max(entry.correctStreak || 0, target);
+  entry.lastCorrectAt = now;
+  entry.graduatedAt = now;
+  st.mastered[wid] = now;
+  recordReview(st.srs, wid, true, now);
+  save();
+  return true;
+}
+
+export function reopenErrorWord(ebId, wid) {
+  const eb = getErrorBook(ebId);
+  if (!eb || !eb.words || !eb.words[wid]) return false;
+  const entry = eb.words[wid];
+  entry.mastered = false;
+  entry.correctStreak = 0;
+  entry.graduatedAt = 0;
+  entry.lastAt = Date.now();
+  save();
+  return true;
 }
 
 export function bumpWordStats(wid) {
@@ -667,8 +797,8 @@ export function acceptEnAlias(wid, input, opts = {}) {
 export function sessionKey(scope) {
   if (!scope) return '';
   const modeTag = scope.listen ? 'L' : (scope.reverse ? 'R' : 'N');
-  if (scope.preset === 'book') return `bk_${scope.bookId}_${scope.unitId || 'all'}_${scope.kind || 'r1'}_${modeTag}`;
-  if (scope.preset === 'error' || scope.preset === 'retest') return `eb_${scope.parentEbId}_${modeTag}`;
+  if (scope.preset === 'book') return `bk_${scope.bookId}_${scope.unitId || 'all'}_${modeTag}`;
+  if (scope.preset === 'error' || scope.preset === 'retest') return `eb_${scope.parentEbId || scope.bookId || 'all'}_${modeTag}`;
   if (scope.preset === 'frequent') return `freq_${modeTag}`;
   if (scope.preset === 'important') return `imp_${modeTag}`;
   if (scope.preset === 'srs') return `srs_${modeTag}`;
@@ -860,7 +990,7 @@ export function overallStats() {
   const totalWords = books.reduce((sum, b) => sum + b.wordIds.length, 0);
   const mastered = Object.keys(st.mastered).length;
   const errorBooks = st.errorBooks.filter((b) => b.words && Object.keys(b.words).length > 0).length;
-  const pendingErrors = st.errorBooks.reduce((sum, b) => sum + getErrorBookCounts(b).pending, 0);
+  const pendingErrors = st.errorBooks.reduce((sum, b) => sum + getErrorBookCounts(b).active, 0);
   const freqCount = Object.keys(st.frequent.words).length;
   const impCount = Object.keys(st.important.words).length;
   const answered = st.stats.answered || 0;
@@ -970,35 +1100,10 @@ export function mergeSyncObject(remote) {
     }
   }
 
-  // 3. errorBooks: match by ID (or bookId+kind+parentId), merge word maps by latest lastAt
+  // 3. errorBooks: consolidate all legacy rounds into 1 unified error book per bookId
   if (Array.isArray(remote.errorBooks)) {
-    const byId = new Map(st.errorBooks.map((b) => [b.id, b]));
-    for (const reb of remote.errorBooks) {
-      if (!reb || !reb.id) continue;
-      let target = byId.get(reb.id) || st.errorBooks.find(
-        (b) => b.bookId === reb.bookId && b.kind === reb.kind && (b.parentId || null) === (reb.parentId || null) && b.round === reb.round
-      );
-      if (!target) {
-        target = JSON.parse(JSON.stringify(reb));
-        st.errorBooks.push(target);
-        byId.set(target.id, target);
-      } else if (reb.words) {
-        target.words = target.words || {};
-        for (const wid of Object.keys(reb.words)) {
-          const rw = reb.words[wid];
-          const lw = target.words[wid];
-          if (!lw) {
-            target.words[wid] = Object.assign({}, rw);
-          } else if ((rw.lastAt || 0) >= (lw.lastAt || 0)) {
-            const senses = Array.from(new Set([...(lw.missedSenses || []), ...(rw.missedSenses || [])]));
-            target.words[wid] = Object.assign({}, lw, rw, {
-              wrongCount: Math.max(lw.wrongCount || 0, rw.wrongCount || 0),
-              missedSenses: senses
-            });
-          }
-        }
-      }
-    }
+    const mergedRaw = [...st.errorBooks, ...remote.errorBooks];
+    st.errorBooks = consolidateErrorBooks(mergedRaw, getErrorMasterTarget());
   }
 
   // 4. Union maps: important, frequent, wangluGreen, wordOverrides, customWords
@@ -1106,6 +1211,21 @@ export function mergeSyncObject(remote) {
     st.stats.startDate = Math.min(st.stats.startDate || Date.now(), remote.stats.startDate || Date.now());
   }
 
+  saveQuiet();
+}
+
+export function setUiStyle(style) {
+  const valid = ['minimal', 'paper', 'classic'].includes(style) ? style : 'minimal';
+  const st = getState();
+  st.settings.uiStyle = valid;
+  saveQuiet();
+  return valid;
+}
+
+export function recordLastStudy(bookId, unitId = '') {
+  if (!bookId) return;
+  const st = getState();
+  st.lastStudy = { bookId, unitId: unitId || '', at: Date.now() };
   saveQuiet();
 }
 

@@ -2,17 +2,18 @@
 // Books Library View + Import Wordbook Modal
 // ============================================================
 
-import { getState, getVisibleBooks, progress, addImportedBook, deleteBook } from '../core/store.js';
+import { getState, getVisibleBooks, progress, getErrorBookCounts, addImportedBook, deleteBook } from '../core/store.js';
 import { getBookCategory, getBookDescription } from '../core/catalog.js';
 import { parseImportContent } from '../core/importer.js';
 import { esc } from '../core/utils.js';
 import { examBadge, modal, closeModal, confirmBox, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 function renderBookCard(b, errorBooks) {
   const p = progress(b.id);
   const errPending = errorBooks
     .filter((e) => e.bookId === b.id)
-    .reduce((sum, e) => sum + Object.values(e.words || {}).filter((x) => !x.mastered).length, 0);
+    .reduce((sum, e) => sum + getErrorBookCounts(e).active, 0);
 
   const kindTag = b.kind === 'listening'
     ? '<span class="tag tag-blue">听音写意 · 连续朗读</span>'
@@ -36,15 +37,15 @@ function renderBookCard(b, errorBooks) {
         </div>
       </div>
       <div class="book-card-actions">
-        <button class="btn btn-sm" type="button" data-action="study-book" data-book="${esc(b.id)}">
-          ${b.kind === 'oral' ? '💬 进入跟读计划' : '📖 学习'}
+        <button class="btn btn-sm btn-primary" type="button" data-action="study-book" data-book="${esc(b.id)}">
+          ${b.kind === 'oral' ? `${uiIcon('message', 14)} 进入跟读` : `${uiIcon('book', 14)} 开始学习`}
         </button>
         ${b.kind !== 'oral' ? `
-          <button class="btn btn-sm btn-primary" type="button" data-action="test-book" data-book="${esc(b.id)}">
-            ${b.kind === 'listening' ? '🔊 听音写意' : '✓ 测试'}
+          <button class="btn btn-sm" type="button" data-action="test-book" data-book="${esc(b.id)}">
+            ${b.kind === 'listening' ? `${uiIcon('headphones', 14)} 听音写意` : `${uiIcon('check', 14)} 测试`}
           </button>
         ` : ''}
-        <button class="btn btn-sm" type="button" data-action="browse-book" data-book="${esc(b.id)}">词表</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-action="browse-book" data-book="${esc(b.id)}">词表</button>
         ${b.source === 'imported' ? `<button class="btn btn-sm btn-danger" type="button" data-action="delete-book" data-book="${esc(b.id)}">删除</button>` : ''}
       </div>
     </div>
@@ -55,9 +56,9 @@ export function renderBooks() {
   const st = getState();
   const books = getVisibleBooks();
   const groups = [
-    { key: 'exam', title: '📚 考试核心词库', list: books.filter((b) => getBookCategory(b) === 'exam') },
-    { key: 'listening', title: '🎧 听力与职业专项', list: books.filter((b) => ['listening', 'career'].includes(getBookCategory(b))) },
-    { key: 'oral', title: '💬 日常口语与自定义词库', list: books.filter((b) => ['oral', 'custom'].includes(getBookCategory(b))) }
+    { key: 'exam', title: '考试核心词库', icon: 'books', list: books.filter((b) => getBookCategory(b) === 'exam') },
+    { key: 'listening', title: '听力与职业专项', icon: 'headphones', list: books.filter((b) => ['listening', 'career'].includes(getBookCategory(b))) },
+    { key: 'oral', title: '日常口语与自定义词库', icon: 'message', list: books.filter((b) => ['oral', 'custom'].includes(getBookCategory(b))) }
   ].filter((g) => g.list.length > 0);
 
   return `
@@ -65,14 +66,14 @@ export function renderBooks() {
       <div class="page-head-row">
         <div>
           <h1>词库中心</h1>
-          <p class="muted">严格保留纸质书原序与释义，同时支持导入自己的 TXT / CSV / Anki / JSON 单词本。</p>
+          <p class="muted">保留纸质书原序与释义，同时支持导入 TXT / CSV / Anki / JSON 单词本。</p>
         </div>
-        <button class="btn btn-primary" type="button" data-action="open-import">➕ 导入单词本</button>
+        <button class="btn btn-primary" type="button" data-action="open-import">${uiIcon('plus', 15)} 导入单词本</button>
       </div>
     </div>
 
     ${groups.map((g) => `
-      <div class="section-title"><h2>${g.title}</h2></div>
+      <div class="section-title"><h2>${uiIcon(g.icon, 16)} ${g.title}</h2></div>
       <div class="book-grid">
         ${g.list.map((b) => renderBookCard(b, st.errorBooks)).join('')}
       </div>

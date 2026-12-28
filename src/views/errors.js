@@ -3,12 +3,13 @@
 // ============================================================
 
 import {
-  getState, getVisibleBooks, getWord, getErrorBook, getErrorBookCounts,
-  childrenOf, unitNameOf, getUnitIdByName, removeErrorWord, clearErrorBook,
+  getState, getVisibleBooks, getWord, getErrorBook, getErrorBookCounts, getErrorMasterTarget,
+  graduateErrorWord, reopenErrorWord, unitNameOf, getUnitIdByName, removeErrorWord, clearErrorBook,
   removeFrequent, removeImportant
 } from '../core/store.js';
 import { esc, shortUnit } from '../core/utils.js';
 import { posBadge, speakBtn, meaningPreview, modal, confirmBox, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 export function renderErrors() {
   const st = getState();
@@ -16,17 +17,19 @@ export function renderErrors() {
   const freqCount = Object.keys(st.frequent.words).length;
   const books = getVisibleBooks().filter((b) => b.kind !== 'oral');
 
+  const target = getErrorMasterTarget();
+
   let html = `
     <div class="page-head">
-      <h1>📕 错题本与重点收藏</h1>
-      <p class="muted">按轮次分级沉淀顽固错词：每次重测仅抽取「待复习」单词，答对即标记「已攻克」，再错自动生成下一轮子册。</p>
+      <h1>错题本与重点收藏</h1>
+      <p class="muted">每本词库统一维护 1 个错题本，三段毕业机制：<b>待复习 → 巩固中 → 已彻底攻克</b>（默认连续答对 ${target} 次自动移出待测，也支持一键彻底斩词）。</p>
     </div>
 
     <div class="book-grid">
       <div class="card error-book-card">
         <div class="eb-head">
           <div>
-            <span class="eb-name">⭐ 重要单词本（${impCount}）</span>
+            <span class="eb-name">${uiIcon('star-fill', 15)} 重要单词本（${impCount}）</span>
             <p class="muted small" style="margin:0">学习或测试中点击星标收藏的核心单词。</p>
           </div>
           <div class="eb-actions">
@@ -41,7 +44,7 @@ export function renderErrors() {
       <div class="card error-book-card">
         <div class="eb-head">
           <div>
-            <span class="eb-name">🔥 经常错词本（${freqCount}）</span>
+            <span class="eb-name">${uiIcon('flame', 15)} 经常错词本（${freqCount}）</span>
             <p class="muted small" style="margin:0">累计答错 ${st.settings.freqThreshold} 次以上自动收录，也可手动添加。</p>
           </div>
           <div class="eb-actions">
@@ -56,70 +59,65 @@ export function renderErrors() {
   `;
 
   books.forEach((book) => {
-    const roots = st.errorBooks.filter((e) => e.bookId === book.id && !e.parentId);
-    const hasAny = st.errorBooks.some((e) => e.bookId === book.id && e.words && Object.keys(e.words).length > 0);
-    html += `<div class="section-title"><h2>${esc(book.name)} · 错题树</h2></div>`;
-    if (!hasAny) {
-      html += '<div class="card"><p class="muted" style="margin:0">还没有错题。完成测试后答错的词会自动沉淀到这里。</p></div>';
+    const eb = st.errorBooks.find((e) => e.bookId === book.id && e.words && Object.keys(e.words).length > 0);
+    html += `<div class="section-title"><h2>${esc(book.name)} · 错题本</h2></div>`;
+    if (!eb) {
+      html += '<div class="card"><p class="muted" style="margin:0">还没有错题。完成测试后答错的词会自动归入这里。</p></div>';
       return;
     }
 
-    const renderNode = (eb, depth) => {
-      const counts = getErrorBookCounts(eb);
-      if (!counts.total) return '';
-      const unitCounts = {};
-      Object.keys(eb.words).forEach((wid) => {
-        const w = getWord(wid);
-        if (!w) return;
-        const un = unitNameOf(w);
-        if (un) unitCounts[un] = (unitCounts[un] || 0) + 1;
-      });
-      const unitNames = Object.keys(unitCounts);
+    const counts = getErrorBookCounts(eb);
+    const unitCounts = {};
+    Object.keys(eb.words).forEach((wid) => {
+      const w = getWord(wid);
+      if (!w) return;
+      const un = unitNameOf(w);
+      if (un) unitCounts[un] = (unitCounts[un] || 0) + 1;
+    });
+    const unitNames = Object.keys(unitCounts);
 
-      let nodeHtml = `
-        <div class="card error-book-card" style="margin-left:${depth * 18}px">
-          <div class="eb-head">
-            <div>
-              <span class="eb-name">${esc(eb.name)}</span>
-              <div class="eb-counts">
-                <span class="tag tag-red">待复习 ${counts.pending}</span>
-                <span class="tag tag-green">已攻克 ${counts.mastered}</span>
-                <span class="muted small">共 ${counts.total} 词 · 第 ${eb.round} 轮${unitNames.length ? ` · ${unitNames.length} 个单元` : ''}</span>
+    html += `
+      <div class="card error-book-card">
+        <div class="eb-head">
+          <div>
+            <span class="eb-name">${esc(eb.name)}</span>
+            <div class="eb-counts">
+              <span class="tag tag-red">待复习 ${counts.pending}</span>
+              <span class="tag tag-amber">巩固中 ${counts.consolidating}</span>
+              <span class="tag tag-green">已攻克 ${counts.mastered}</span>
+              <span class="muted small">共 ${counts.total} 词${unitNames.length ? ` · ${unitNames.length} 个单元` : ''}</span>
+            </div>
+            ${unitNames.length ? `
+              <div class="chips" style="margin-top:8px">
+                ${unitNames.map((un) => `
+                  <button class="chip chip-sm" type="button" data-action="view-eb-unit" data-eb="${esc(eb.id)}" data-unit="${esc(un)}">
+                    ${esc(shortUnit(un))} (${unitCounts[un]})
+                  </button>
+                `).join('')}
               </div>
-              ${unitNames.length ? `
-                <div class="chips" style="margin-top:8px">
-                  ${unitNames.map((un) => `
-                    <button class="chip chip-sm" type="button" data-action="view-eb-unit" data-eb="${esc(eb.id)}" data-unit="${esc(un)}">
-                      ${esc(shortUnit(un))} (${unitCounts[un]})
-                    </button>
-                  `).join('')}
-                </div>
-              ` : ''}
-            </div>
-            <div class="eb-actions">
-              ${counts.pending
-                ? `<button class="btn btn-sm btn-primary" type="button" data-action="test-errorbook" data-eb="${esc(eb.id)}">复习待巩固</button>`
-                : '<span class="mastered-all">🎉 已全部攻克</span>'}
-              <button class="btn btn-sm" type="button" data-action="view-errorbook" data-eb="${esc(eb.id)}">单词</button>
-              <button class="btn btn-sm btn-danger" type="button" data-action="clear-errorbook" data-eb="${esc(eb.id)}">清空</button>
-            </div>
+            ` : ''}
+          </div>
+          <div class="eb-actions">
+            ${counts.active
+              ? `<button class="btn btn-sm btn-primary" type="button" data-action="test-errorbook" data-eb="${esc(eb.id)}">复习待巩固 (${counts.active})</button>`
+              : '<span class="mastered-all">已全部彻底攻克 ✓</span>'}
+            <button class="btn btn-sm" type="button" data-action="view-errorbook" data-eb="${esc(eb.id)}">查看错词</button>
+            <button class="btn btn-sm btn-danger" type="button" data-action="clear-errorbook" data-eb="${esc(eb.id)}">清空</button>
           </div>
         </div>
-      `;
-      childrenOf(eb.id).forEach((ch) => { nodeHtml += renderNode(ch, depth + 1); });
-      return nodeHtml;
-    };
-
-    roots.forEach((r) => { html += renderNode(r, 0); });
+      </div>
+    `;
   });
 
   return html;
 }
 
-export function openErrorBookModal(ebId, unitFilter = '') {
+export function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active') {
   const eb = getErrorBook(ebId);
   if (!eb) return;
   const st = getState();
+  const target = getErrorMasterTarget();
+  const counts = getErrorBookCounts(eb);
   const entries = Object.keys(eb.words || {});
   const unitCount = new Map();
   const widUnit = new Map();
@@ -132,14 +130,33 @@ export function openErrorBookModal(ebId, unitFilter = '') {
     if (un) unitCount.set(un, (unitCount.get(un) || 0) + 1);
   });
   const unitNames = Array.from(unitCount.keys());
-  const filtered = entries.filter((wid) => !unitFilter || widUnit.get(wid) === unitFilter);
 
-  let body = `<div class="muted small">共 ${entries.length} 词 · 累计答错 ${st.settings.freqThreshold} 次自动进入经常错词本</div>`;
+  const matchesStatus = (e) => {
+    if (!e) return false;
+    if (statusFilter === 'mastered') return !!e.mastered;
+    if (statusFilter === 'pending') return !e.mastered && !(e.correctStreak > 0);
+    if (statusFilter === 'consolidating') return !e.mastered && (e.correctStreak || 0) > 0;
+    return !e.mastered; // 'active'
+  };
+
+  const filtered = entries.filter((wid) => {
+    if (unitFilter && widUnit.get(wid) !== unitFilter) return false;
+    return matchesStatus(eb.words[wid]);
+  });
+
+  let body = `<div class="muted small">共 ${counts.total} 词 · 连续答对 <b>${target}</b> 次自动彻底攻克（错 ${st.settings.freqThreshold} 次自动进经常错词本）</div>`;
+  body += `<div class="chip-row" style="margin-bottom:6px">
+    <button class="chip chip-sm ${statusFilter === 'active' ? 'chip-active' : ''}" type="button" data-action="filter-eb-status" data-eb="${esc(ebId)}" data-unit="${esc(unitFilter)}" data-status="active">待巩固 (${counts.active})</button>
+    <button class="chip chip-sm ${statusFilter === 'pending' ? 'chip-active' : ''}" type="button" data-action="filter-eb-status" data-eb="${esc(ebId)}" data-unit="${esc(unitFilter)}" data-status="pending">待复习 (${counts.pending})</button>
+    <button class="chip chip-sm ${statusFilter === 'consolidating' ? 'chip-active' : ''}" type="button" data-action="filter-eb-status" data-eb="${esc(ebId)}" data-unit="${esc(unitFilter)}" data-status="consolidating">巩固中 (${counts.consolidating})</button>
+    <button class="chip chip-sm ${statusFilter === 'mastered' ? 'chip-active' : ''}" type="button" data-action="filter-eb-status" data-eb="${esc(ebId)}" data-unit="${esc(unitFilter)}" data-status="mastered">已攻克 (${counts.mastered})</button>
+  </div>`;
+
   if (unitNames.length > 1) {
     body += `<div class="chip-row">
-      <button class="chip chip-sm ${!unitFilter ? 'chip-active' : ''}" type="button" data-action="filter-eb-unit" data-eb="${esc(ebId)}" data-unit="">全部</button>
+      <button class="chip chip-sm ${!unitFilter ? 'chip-active' : ''}" type="button" data-action="filter-eb-unit" data-eb="${esc(ebId)}" data-unit="" data-status="${esc(statusFilter)}">全部单元</button>
       ${unitNames.map((un) => `
-        <button class="chip chip-sm ${unitFilter === un ? 'chip-active' : ''}" type="button" data-action="filter-eb-unit" data-eb="${esc(ebId)}" data-unit="${esc(un)}">
+        <button class="chip chip-sm ${unitFilter === un ? 'chip-active' : ''}" type="button" data-action="filter-eb-unit" data-eb="${esc(ebId)}" data-unit="${esc(un)}" data-status="${esc(statusFilter)}">
           ${esc(shortUnit(un))} (${unitCount.get(un)})
         </button>
       `).join('')}
@@ -154,13 +171,18 @@ export function openErrorBookModal(ebId, unitFilter = '') {
   }
 
   if (!filtered.length) {
-    body += '<p class="muted" style="margin-top:12px">当前筛选下没有错词。</p>';
+    body += '<p class="muted" style="margin-top:12px">当前筛选下没有单词。</p>';
   } else {
     body += `<div class="word-list" style="margin-top:12px">${filtered.map((wid) => {
       const w = getWord(wid);
       if (!w) return '';
       const e = eb.words[wid];
       const un = widUnit.get(wid) || '';
+      const statusBadge = e.mastered
+        ? '<span class="tag tag-green">已攻克</span>'
+        : ((e.correctStreak || 0) > 0
+          ? `<span class="tag tag-amber">巩固 ${e.correctStreak}/${target}</span>`
+          : `<span class="tag tag-red">错 ${e.wrongCount} 次</span>`);
       return `
         <div class="word-row" data-action="word-detail" data-wid="${esc(w.id)}">
           <div class="word-row-main">
@@ -170,9 +192,12 @@ export function openErrorBookModal(ebId, unitFilter = '') {
             <span class="word-mean">${meaningPreview(w)}</span>
           </div>
           <div class="word-row-side">
-            <span class="tag ${e.mastered ? 'tag-green' : 'tag-red'}">${e.mastered ? '已攻克' : `错 ${e.wrongCount} 次`}</span>
+            ${statusBadge}
+            ${e.mastered
+              ? `<button class="btn btn-xs" type="button" data-action="reopen-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}" data-unit="${esc(unitFilter)}" data-status="${esc(statusFilter)}">重练</button>`
+              : `<button class="btn btn-xs btn-soft" type="button" data-action="graduate-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}" data-unit="${esc(unitFilter)}" data-status="${esc(statusFilter)}">彻底掌握</button>`}
             ${speakBtn(w.id)}
-            <button class="icon-btn" type="button" title="移出此错题本" data-action="remove-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}">🗑</button>
+            <button class="icon-btn icon-btn-sm" type="button" title="移出此错题本" data-action="remove-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}" data-unit="${esc(unitFilter)}" data-status="${esc(statusFilter)}">${uiIcon('trash', 13)}</button>
           </div>
         </div>
       `;
@@ -262,11 +287,27 @@ export function handleClearErrorBook(ebId, rerender) {
   }, { yesText: '清空' });
 }
 
-export function handleRemoveErrorWord(ebId, wid, rerender) {
+export function handleRemoveErrorWord(ebId, wid, rerender, unitFilter = '', statusFilter = 'active') {
   removeErrorWord(ebId, wid);
   toast('已移出');
-  openErrorBookModal(ebId);
+  openErrorBookModal(ebId, unitFilter, statusFilter);
   rerender();
+}
+
+export function handleGraduateErrorWord(ebId, wid, rerender, unitFilter = '', statusFilter = 'active') {
+  if (graduateErrorWord(ebId, wid)) {
+    toast('已彻底掌握并归档 ✓', 'success');
+    openErrorBookModal(ebId, unitFilter, statusFilter);
+    rerender();
+  }
+}
+
+export function handleReopenErrorWord(ebId, wid, rerender, unitFilter = '', statusFilter = 'active') {
+  if (reopenErrorWord(ebId, wid)) {
+    toast('已移回「待复习」队列');
+    openErrorBookModal(ebId, unitFilter, statusFilter);
+    rerender();
+  }
 }
 
 export function handleRemoveFrequent(wid, rerender) {

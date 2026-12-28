@@ -22,6 +22,7 @@ import {
 } from '../core/pwa.js';
 import { esc, downloadBlob, formatBytes } from '../core/utils.js';
 import { confirmBox, toast } from '../ui/components.js';
+import { uiIcon } from '../ui/icons.js';
 
 export function renderSettings() {
   const st = getState();
@@ -31,14 +32,38 @@ export function renderSettings() {
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
   const env = getEnvFlags();
+  const curUi = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
+  const skins = [
+    { id: 'minimal', name: 'Apple 极简黑白', desc: '炭黑按键 · 细线分组列表 · 极致清爽', swatches: ['#f5f6f8', '#ffffff', '#111827'] },
+    { id: 'paper', name: '暖纸书卷护眼', desc: '温润米白纸底 · 衬线词头 · 墨绿点缀', swatches: ['#f8f5ee', '#fffefb', '#1f4e3d'] },
+    { id: 'classic', name: '经典靛蓝（原版）', desc: '保留原版渐变横幅与独立卡片风格', swatches: ['#f4f6fb', '#4f46e5', '#0d9488'] }
+  ];
 
   return `
     <div class="page-head">
-      <h1>⚙️ 设置中心</h1>
-      <p class="muted">配置离线 PWA 永久安装、微软神经网络语音、判分规则、艾宾浩斯目标与云同步。</p>
+      <h1>设置中心</h1>
+      <p class="muted">切换界面风格、配置离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
-    <div class="section-title"><h2>📱 手机永久离线使用（免 VPN · 免电脑）</h2></div>
+    <div class="section-title"><h2>${uiIcon('palette', 16)} 界面风格（随时一键切换 / 还原）</h2></div>
+    <div class="card form-card">
+      <div class="skin-grid">
+        ${skins.map((sk) => `
+          <button class="skin-card ${curUi === sk.id ? 'selected' : ''}" type="button" data-action="set-ui-style" data-style="${sk.id}">
+            <div class="skin-swatches">
+              ${sk.swatches.map((hex) => `<span class="skin-dot" style="background:${hex}"></span>`).join('')}
+            </div>
+            <div class="skin-name">${esc(sk.name)}${curUi === sk.id ? ' · 当前' : ''}</div>
+            <div class="muted small">${esc(sk.desc)}</div>
+          </button>
+        `).join('')}
+      </div>
+      <div class="btn-row" style="margin-top:14px">
+        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(s.theme === 'dark' ? 'sun' : 'moon', 14)} ${s.theme === 'dark' ? '切换浅色外观' : '切换深色外观'}</button>
+      </div>
+    </div>
+
+    <div class="section-title"><h2>${uiIcon('smartphone', 16)} 手机永久离线使用（免 VPN · 免电脑）</h2></div>
     <div class="card form-card" id="pwaOfflineCard">
       ${env.isInsecureLan ? `
         <div class="quiz-note bad" style="margin-bottom:12px">
@@ -65,7 +90,7 @@ export function renderSettings() {
       </div>
     </div>
 
-    <div class="section-title"><h2>🎙️ 高清语音中心（Studio Voice）</h2></div>
+    <div class="section-title"><h2>${uiIcon('volume', 16)} 高清语音中心（Studio Voice）</h2></div>
     <div class="card form-card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <div>
@@ -160,7 +185,7 @@ export function renderSettings() {
       ` : ''}
     </div>
 
-    <div class="section-title"><h2>🧠 判分与学习目标</h2></div>
+    <div class="section-title"><h2>${uiIcon('sliders', 16)} 判分与学习目标</h2></div>
     <div class="card form-card">
       <div class="form-group">
         <label>多义词判定模式</label>
@@ -185,11 +210,19 @@ export function renderSettings() {
         </div>
       </div>
       <div class="form-group">
+        <label>错词彻底攻克条件（防假会）</label>
+        <select class="input" id="setErrorMasterStreak">
+          <option value="1" ${(Number(s.errorMasterStreak) || 2) === 1 ? 'selected' : ''}>连续答对 1 次（快速消词）</option>
+          <option value="2" ${(Number(s.errorMasterStreak) || 2) === 2 ? 'selected' : ''}>连续答对 2 次（推荐，防止蒙对假会）</option>
+          <option value="3" ${(Number(s.errorMasterStreak) || 2) === 3 ? 'selected' : ''}>连续答对 3 次（深度巩固）</option>
+        </select>
+      </div>
+      <div class="form-group">
         <label class="check"><input type="checkbox" id="setAutoMaster" ${s.autoMaster ? 'checked' : ''}> 测试答对的单词自动标记为「已掌握」并推进记忆曲线</label>
       </div>
     </div>
 
-    <div class="section-title"><h2>☁️ 多设备智能云同步（手机 ↔ 电脑）</h2></div>
+    <div class="section-title"><h2>${uiIcon('cloud', 16)} 多设备智能云同步（手机 ↔ 电脑）</h2></div>
     <div class="card form-card">
       <p class="muted small" style="margin-top:0">
         沿用现有 Vercel Blob 云端存储与同步口令，<b>升级为字段级智能合并</b>：手机背六级、电脑背王陆/看图，同步时自动取并集合并，绝不互相覆盖！且已同步「生活场景看图」进度。
@@ -223,7 +256,7 @@ export function renderSettings() {
       </div>
     </div>
 
-    <div class="section-title"><h2>🎨 外观与数据备份</h2></div>
+    <div class="section-title"><h2>${uiIcon('download', 16)} 数据备份与重置</h2></div>
     <div class="card form-card">
       <div class="btn-row tight" style="margin-bottom:14px">
         <button class="btn" type="button" data-action="toggle-theme">${s.theme === 'dark' ? '☀️ 切换浅色模式' : '🌙 切换深色模式'}</button>
@@ -273,6 +306,7 @@ export function afterSettingsRender(rerender) {
   bind('setAutoSpeak', 'change', (el) => { setSettings({ autoSpeak: el.checked }); toast('已保存'); });
   bind('setPolysemy', 'change', (el) => { setSettings({ polysemy: el.value }); toast('已保存'); });
   bind('setFreqThreshold', 'change', (el) => { setSettings({ freqThreshold: parseInt(el.value, 10) }); toast('已保存'); });
+  bind('setErrorMasterStreak', 'change', (el) => { setSettings({ errorMasterStreak: parseInt(el.value, 10) || 2 }); toast('错词攻克条件已更新', 'success'); });
   bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
   bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
   bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步 ☁️' : '已关闭自动同步'); });
