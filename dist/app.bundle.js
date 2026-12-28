@@ -3518,13 +3518,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v412';
+const APP_CACHE_NAME = 'vocab-pro-app-v413';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
-  './manifest.webmanifest',
-  './css/app.css?v=412',
-  './dist/app.bundle.js?v=412',
+  './manifest.webmanifest?v=413',
+  './css/app.css?v=413',
+  './dist/app.bundle.js?v=413',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -3534,9 +3534,9 @@ const CORE_OFFLINE_ASSETS = [
   './data/cet6_clusters.js?v=400'
 ];
 const OPTIONAL_OFFLINE_ASSETS = [
-  './icons/icon-180.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
+  './icons/icon-180.png?v=413',
+  './icons/icon-192.png?v=413',
+  './icons/icon-512.png?v=413',
   './scene_imgs/animals.png',
   './scene_imgs/body.jpg',
   './scene_imgs/clothing.jpg',
