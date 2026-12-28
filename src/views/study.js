@@ -252,7 +252,7 @@ export function startContinuousPlayer(mode, opts = {}) {
   }
   if (opts.greenOnly) {
     ids = ids.filter((id) => isWangluGreen(id));
-    if (!ids.length) { toast('本单元还没有标绿的单词：点 ⚪ 或按 G 键即可标绿', 'error'); return; }
+    if (!ids.length) { toast('本单元还没有标绿的单词：点圆点按钮或按 G 键即可标绿', 'error'); return; }
     startIdx = 0;
   }
 
@@ -346,7 +346,7 @@ export function setPlayerRange(startOneBased, endOneBased) {
   if (lp) lp.checked = true;
   renderFloatingPlayer();
   updatePlayerInlineUI();
-  toast(`已设区间循环：第 ${player.rangeStart} ~ ${player.rangeEnd} 词 🔁`, 'success');
+  toast(`已设区间循环：第 ${player.rangeStart} ~ ${player.rangeEnd} 词`, 'success');
 }
 
 export function clearPlayerRange() {
@@ -387,17 +387,17 @@ export function openJumpRangeModal(rerender) {
 
   const ov = modal(`
     <div class="modal-head">
-      <h3>🎯 快捷跳词 / 区间循环（共 ${total} 词）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('target', 16)} 快捷跳词 / 区间循环（共 ${total} 词）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
         <label>一键快捷跳转</label>
         <div class="btn-row tight">
-          <button class="btn btn-sm btn-soft" type="button" id="jpStart">⏮ 回到第 1 词</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpBack20">⏪ 往前 20 词 (→#${back20})</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpFirst20">🔁 循环前 20 词 (1–${Math.min(20, total)})</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpRound20">🔁 本组 20 词 (${back20}–${curPos})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpStart">${uiIcon('skip-back', 13)} 回到第 1 词</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpBack20">${uiIcon('rewind', 13)} 往前 20 词 (→#${back20})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpFirst20">${uiIcon('repeat', 13)} 循环前 20 词 (1–${Math.min(20, total)})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpRound20">${uiIcon('repeat', 13)} 本组 20 词 (${back20}–${curPos})</button>
         </div>
       </div>
 
@@ -405,7 +405,7 @@ export function openJumpRangeModal(rerender) {
         <label>直接跳到指定序号（当前在第 <b>${curPos}</b> 词）</label>
         <div class="btn-row tight">
           <input class="input" id="jpIndex" type="number" min="1" max="${total}" value="${curPos}" inputmode="numeric" style="flex:1">
-          <button class="btn btn-primary" type="button" id="jpGoBtn">▶ 立刻从此词播</button>
+          <button class="btn btn-primary" type="button" id="jpGoBtn">${uiIcon('play', 12)} 立刻从此词播</button>
         </div>
       </div>
 
@@ -516,7 +516,7 @@ export function renderFloatingPlayer() {
         <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">${uiIcon('chevron-left', 15)}</button>
         <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">${uiIcon('chevron-right', 15)}</button>
         <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">跳词</button>
-        ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)">${isGreen ? '🟢' : '⚪'}</button>` : ''}
+        ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
         <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">${uiIcon('target', 14)}</button>
         ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">${uiIcon('stop', 12)}</button>` : ''}
       </div>
@@ -544,7 +544,7 @@ export function toggleWangluGreenInPlace(wid) {
   const targetWid = wid || (player.ids[Math.min(player.idx, player.ids.length - 1)] || '');
   if (!targetWid) return;
   const on = toggleWangluGreen(targetWid);
-  toast(on ? '已标绿 🟢' : '已取消绿色标记');
+  toast(on ? '已标绿强化' : '已取消绿色标记');
 
   const row = document.querySelector(`#wordList .word-row[data-wid="${CSS.escape(targetWid)}"]`);
   if (row) {
@@ -552,12 +552,12 @@ export function toggleWangluGreenInPlace(wid) {
     const btn = row.querySelector('.green-btn');
     if (btn) {
       btn.classList.toggle('on', on);
-      btn.textContent = on ? '🟢' : '⚪';
+      btn.setAttribute('aria-label', on ? '取消标绿' : '标绿');
     }
   }
   const greenCount = currentBrowseIds.filter((id) => isWangluGreen(id)).length;
   const greenPlayBtn = document.getElementById('wangluGreenPlayBtn');
-  if (greenPlayBtn) greenPlayBtn.textContent = `▶ 只听绿色（${greenCount}）`;
+  if (greenPlayBtn) greenPlayBtn.innerHTML = `${uiIcon('play', 12)} 只听绿色（${greenCount}）`;
   renderFloatingPlayer();
 }
 
@@ -580,7 +580,7 @@ export function renderStudy(params = {}) {
     const books = getVisibleBooks();
     return `
       <div class="page-head">
-        <h1>📖 学习工作台</h1>
+        <h1>${uiIcon('book', 22)} 学习工作台</h1>
         <p class="muted">选择一本词库开始浏览、拼写跟打、卡片记忆、相似词对比、王陆连续听写或口语跟读。</p>
       </div>
       <div class="book-grid">
@@ -651,11 +651,11 @@ export function renderStudy(params = {}) {
       stopContinuousPlayer();
       html += `
         <div class="section-title">
-          <h2>📅 16 周出国口语跟读计划</h2>
+          <h2>${uiIcon('calendar', 16)} 16 周出国口语跟读计划</h2>
           <div class="btn-row tight">
             ${audioCacheTask.running
               ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
-              : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio">⬇️ 缓存整本语音 (${words.length})</button>`}
+              : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio">${uiIcon('download', 14)} 缓存整本语音 (${words.length})</button>`}
           </div>
         </div>
         <p class="muted small" style="margin-bottom:14px">每周一个真实生活场景：支持微软神经网络标准美音连续朗读、慢速跟读、遮挡英文练口译、遮挡中文练听力。</p>
@@ -811,18 +811,18 @@ function renderWangluStudioPanel(st) {
     <div class="card studio-player">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>🎧 王陆语料库 · 专业连续听写台</strong>
+          <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 专业连续听写台</strong>
           <div class="muted small">快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿生词 · <code>← / →</code> 上下切换</div>
         </div>
-        <span class="tag tag-blue" id="studioProgress">准备就绪（按 ▶ 或空格开始）</span>
+        <span class="tag tag-blue" id="studioProgress">准备就绪（按播放或空格开始）</span>
       </div>
 
       <div class="studio-controls">
-        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="wanglu">▶ 播放 / 继续</button>
-        <button class="btn btn-sm" type="button" data-action="studio-pause">⏸ 暂停</button>
-        <button class="btn btn-sm" type="button" data-action="studio-stop">⏹ 停止</button>
-        <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">▶ 只听绿色（${greenCount}）</button>
-        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">🧹 清空绿色</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="wanglu">${uiIcon('play', 12)} 播放 / 继续</button>
+        <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
+        <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
+        <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">${uiIcon('play', 12)} 只听绿色（${greenCount}）</button>
+        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 13)} 清空绿色</button>
       </div>
 
       <div class="studio-controls">
@@ -848,19 +848,19 @@ function renderWangluStudioPanel(st) {
             ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
           </select>
         </label>
-        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> 🙈 盲听遮词</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> 🔁 循环单元</label>
+        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
+        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
       </div>
 
       <div class="studio-seek">
-        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">⏮ 开头</button>
+        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
         <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
         <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
         <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
         <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
-        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">🎯 跳词/区间</button>
+        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
       </div>
-      <div class="muted small" style="margin-top:6px">📱 手机提示：下滑后底部常驻悬浮控制条，不用翻回顶部也能随时 <b>⏮ 开头 / -20 / 拖进度条 / #跳词 / 区间循环</b>，或点任意单词右侧的 <b>▶</b> 直接从该词开播。</div>
+      <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('smartphone', 13)} <span>手机下滑后底部常驻悬浮播控坞，随时跳回开头 / -20 / 拖动进度 / A-B 区间循环。</span></div>
     </div>
   `;
 }
@@ -873,15 +873,15 @@ function renderOralStudioPanel(st) {
     <div class="card studio-player">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>💬 口语跟读控制台（神经语音逐句领读）</strong>
+          <strong class="inline-meta">${uiIcon('message', 15)} 口语跟读控制台（神经语音逐句领读）</strong>
           <div class="muted small">开启「遮挡英文」练看中文说英文；开启「遮挡中文」练纯听理解；按 <code>空格</code> 暂停跟读。</div>
         </div>
         <span class="tag tag-blue" id="studioProgress">准备就绪</span>
       </div>
       <div class="studio-controls">
-        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="oral">▶ 连续领读</button>
-        <button class="btn btn-sm" type="button" data-action="studio-pause">⏸ 暂停</button>
-        <button class="btn btn-sm" type="button" data-action="studio-stop">⏹ 停止</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="oral">${uiIcon('play', 12)} 连续领读</button>
+        <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
+        <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
         <label class="muted small">语速
           <select class="input input-sm" id="oralRateSel">
             ${[0.7, 0.85, 0.95, 1.0, 1.15].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
@@ -894,7 +894,7 @@ function renderOralStudioPanel(st) {
         </label>
         <label class="check small"><input type="checkbox" id="oralHideEn" ${browseState.oralHideEn ? 'checked' : ''}> 遮挡英文</label>
         <label class="check small"><input type="checkbox" id="oralHideZh" ${browseState.oralHideZh ? 'checked' : ''}> 遮挡中文</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> 🔁 循环</label>
+        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环</label>
       </div>
     </div>
   `;
@@ -939,7 +939,7 @@ function renderStudyList(book, words, unitId, listMode) {
     ${words.length ? (
       audioCacheTask.running
         ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
-        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元/整本微软神经网络美音离线存进浏览器，出门无 VPN 也可听">${unitId ? `⬇️ 缓存本单元语音 (${words.length})` : `⬇️ 缓存整本语音 (${words.length})`}</button>`
+        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元/整本微软神经网络美音离线存进浏览器，出门无 VPN 也可听">${uiIcon('download', 13)} ${unitId ? `缓存本单元语音 (${words.length})` : `缓存整本语音 (${words.length})`}</button>`
     ) : ''}
     <span class="muted small">${kw ? `匹配 ${filtered.length} / ` : ''}${words.length} ${isOral ? '句' : '词'}</span>
   </div>`;
@@ -968,7 +968,7 @@ function renderStudyList(book, words, unitId, listMode) {
           </div>
           <div class="typing-side">
             ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
-            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}">${green ? '🟢' : '⚪'}</button>` : ''}
+            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" aria-label="${green ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
             ${speakBtn(w.id)}
             <input class="input typing-in" data-wid="${esc(w.id)}" placeholder="根据中文默写英文，回车检查" autocomplete="off" spellcheck="false">
             <button class="btn btn-sm btn-primary" type="button" data-action="typing-check" data-wid="${esc(w.id)}">检查</button>
@@ -988,9 +988,9 @@ function renderStudyList(book, words, unitId, listMode) {
           </div>
           <div class="word-row-side">
             ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
-            ${isOral ? `<button class="icon-btn" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握">${mastered ? '✅' : '☑️'}</button>` : ''}
+            ${isOral ? `<button class="icon-btn icon-btn-sm ${mastered ? 'btn-mastered-on' : ''}" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握" aria-label="标记已掌握">${uiIcon(mastered ? 'check-square' : 'square', 15)}</button>` : ''}
             ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
-            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)">${green ? '🟢' : '⚪'}</button>` : ''}
+            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)" aria-label="${green ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
             ${!isOral && listMode === 'inline' ? `<input class="input row-type-in" data-wid="${esc(w.id)}" placeholder="跟打一遍" autocomplete="off" spellcheck="false"><span class="row-type-fb" data-rid="${esc(w.id)}"></span>` : ''}
             ${speakBtn(w.id)}
           </div>
@@ -1119,7 +1119,7 @@ function renderStudyClusters(book) {
     <div class="card" style="margin-bottom:14px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>${isCet6 ? '🧩 六级词汇闪过 · 相似词对比记忆版（仅取本书 5,356 词）' : '⭐ 我的自定义相似词对比组'}</strong>
+          <strong class="inline-meta">${isCet6 ? `${uiIcon('layers', 15)} 六级词汇闪过 · 相似词对比记忆版（仅取本书 5,356 词）` : `${uiIcon('star-fill', 15)} 我的自定义相似词对比组`}</strong>
           <div class="muted small" style="margin-top:4px">
             ${isCet6
               ? '把长相相似、同词根、意思相近或相反的六级词放在一起串联记忆；随时可点顶部「列表模式」切回原书单元顺序。'
@@ -1152,7 +1152,7 @@ function renderStudyClusters(book) {
     html += `
       <div class="card empty-state">
         <div style="font-weight:700;margin-bottom:6px">${tab === 'custom' && !kw ? '还没有自建对比组' : '没有找到匹配的词组'}</div>
-        <div class="muted small">${tab === 'custom' && !kw ? '点击上方「＋ 新建我的对比组」，或在任意单词详情弹窗里点「🧩 加入对比组」即可随手归类！' : '试试换个关键词，或切换上面的分类标签。'}</div>
+        <div class="muted small">${tab === 'custom' && !kw ? '点击上方「新建我的对比组」，或在任意单词详情弹窗里点「加入对比组」即可随手归类！' : '试试换个关键词，或切换上面的分类标签。'}</div>
       </div>
     `;
     return html;
@@ -1256,8 +1256,8 @@ function openClusterEditorModal(existing, initialWordIds, rerender) {
   const selectedIds = Array.from(new Set(initialWordIds || []));
   const ov = modal(`
     <div class="modal-head">
-      <h3>${existing ? '✏️ 编辑对比词组' : '＋ 新建我的相似词对比组'}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${existing ? `${uiIcon('edit', 16)} 编辑对比词组` : `${uiIcon('plus', 16)} 新建我的相似词对比组`}</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
@@ -1370,8 +1370,8 @@ export function openAddToClusterModal(wid, rerender) {
   const list = getCustomClusters();
   const ov = modal(`
     <div class="modal-head">
-      <h3>🧩 将「${esc(w.headword)}」加入对比组</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${uiIcon('layers', 16)} 将「${esc(w.headword)}」加入对比组</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       ${list.length ? `
@@ -1446,7 +1446,7 @@ function renderStudyCard(book, words) {
             <div class="flash-front-bottom">
               ${posBadge(w.pos)}
               ${speakBtn(w.id)}
-              <button class="star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="重要单词本">${inImp ? '★' : '☆'}</button>
+              <button class="star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="重要单词本" aria-label="重要单词本">${uiIcon(inImp ? 'star-fill' : 'star', 16)}</button>
             </div>
             <div class="muted small" style="margin-top:10px">点击卡片或按空格键翻面${timing === 'after' ? '（翻面或点认识/下一张时发音）' : ''}</div>
           </div>
@@ -1742,7 +1742,7 @@ export function cardMark(know, rerender) {
   } else {
     toggleFrequent(w.id, true);
     cardState.flipped = true;
-    toast('已加入经常错词本 🔥（已翻面查看词根注释）');
+    toast('已加入经常错词本（已翻面查看词根注释）');
     if (timing !== 'manual') {
       speakWord(w);
       cardState.spokenIdx = curIdx;
@@ -1852,7 +1852,7 @@ export async function startUnitAudioCache(rerender) {
   } else if (res.failed > 0 && res.newlyCached === 0 && res.skipped === 0) {
     toast('缓存失败，请检查网络连接', 'error');
   } else {
-    toast(`✅ 已离线缓存 ${res.newlyCached} 条神经美音（跳过已缓存 ${res.skipped} 条，出门无 VPN 可听）`, 'success', 3800);
+    toast(`已离线缓存 ${res.newlyCached} 条神经美音（跳过已缓存 ${res.skipped} 条，出门无 VPN 可听）`, 'success', 3800);
   }
 }
 
@@ -1874,7 +1874,7 @@ export function openWordModal(wid, rerender) {
         ${w.phonetic ? `<span class="phonetic">${esc(w.phonetic)}</span>` : ''}
         ${speakBtn(w.id)}
       </div>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="meta-row">
@@ -1886,11 +1886,11 @@ export function openWordModal(wid, rerender) {
       ${renderWordDetails(w)}
     </div>
     <div class="modal-foot">
-      <button class="btn ${mastered ? 'btn-success' : ''}" type="button" data-action="modal-toggle-mastered" data-wid="${esc(wid)}">${mastered ? '已掌握 ✓' : '标记掌握'}</button>
+      <button class="btn ${mastered ? 'btn-success' : ''}" type="button" data-action="modal-toggle-mastered" data-wid="${esc(wid)}">${mastered ? `${uiIcon('check', 14)} 已掌握` : '标记掌握'}</button>
       <button class="btn ${inFreq ? 'btn-danger' : ''}" type="button" data-action="modal-toggle-frequent" data-wid="${esc(wid)}">${inFreq ? '已在常错本' : '加入常错本'}</button>
-      <button class="btn star-btn ${inImp ? 'on' : ''}" type="button" data-action="modal-toggle-important" data-wid="${esc(wid)}">${inImp ? '★ 已在重要本' : '☆ 加入重要本'}</button>
-      <button class="btn btn-soft" type="button" data-action="add-to-cluster" data-wid="${esc(wid)}">🧩 加入对比组</button>
-      <button class="btn" type="button" data-action="edit-word" data-wid="${esc(wid)}">✏️ 编辑资料</button>
+      <button class="btn star-btn ${inImp ? 'on' : ''}" type="button" data-action="modal-toggle-important" data-wid="${esc(wid)}">${uiIcon(inImp ? 'star-fill' : 'star', 14)} ${inImp ? '已在重要本' : '加入重要本'}</button>
+      <button class="btn btn-soft" type="button" data-action="add-to-cluster" data-wid="${esc(wid)}">${uiIcon('layers', 14)} 加入对比组</button>
+      <button class="btn" type="button" data-action="edit-word" data-wid="${esc(wid)}">${uiIcon('edit', 14)} 编辑资料</button>
     </div>
   `, { size: 'lg' });
 }
@@ -1903,8 +1903,8 @@ export function openEditWordModal(wid, rerender) {
 
   const ov = modal(`
     <div class="modal-head">
-      <h3>✏️ 编辑单词：${esc(w.headword)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${uiIcon('edit', 16)} 编辑单词：${esc(w.headword)}</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <p class="muted small" style="margin-top:0">修改会安全保存在你的个人覆盖层中，不会破坏原始词库，且支持云同步。</p>

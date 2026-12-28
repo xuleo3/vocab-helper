@@ -32,34 +32,22 @@ export function renderSettings() {
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
   const env = getEnvFlags();
-  const curUi = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
-  const skins = [
-    { id: 'minimal', name: 'Apple 极简黑白', desc: '炭黑按键 · 细线分组列表 · 极致清爽', swatches: ['#f5f6f8', '#ffffff', '#111827'] },
-    { id: 'paper', name: '暖纸书卷护眼', desc: '温润米白纸底 · 衬线词头 · 墨绿点缀', swatches: ['#f8f5ee', '#fffefb', '#1f4e3d'] },
-    { id: 'classic', name: '经典靛蓝（原版）', desc: '保留原版渐变横幅与独立卡片风格', swatches: ['#f4f6fb', '#4f46e5', '#0d9488'] }
-  ];
 
   return `
     <div class="page-head">
       <h1>设置中心</h1>
-      <p class="muted">切换界面风格、配置离线 PWA、微软神经网络语音、判分规则与云同步。</p>
+      <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
-    <div class="section-title"><h2>${uiIcon('palette', 16)} 界面风格（随时一键切换 / 还原）</h2></div>
-    <div class="card form-card">
-      <div class="skin-grid">
-        ${skins.map((sk) => `
-          <button class="skin-card ${curUi === sk.id ? 'selected' : ''}" type="button" data-action="set-ui-style" data-style="${sk.id}">
-            <div class="skin-swatches">
-              ${sk.swatches.map((hex) => `<span class="skin-dot" style="background:${hex}"></span>`).join('')}
-            </div>
-            <div class="skin-name">${esc(sk.name)}${curUi === sk.id ? ' · 当前' : ''}</div>
-            <div class="muted small">${esc(sk.desc)}</div>
-          </button>
-        `).join('')}
+    <div class="section-title"><h2>${uiIcon('sun', 16)} 外观模式</h2></div>
+    <div class="card form-card appearance-card">
+      <div>
+        <div class="appearance-title">Apple Liquid Glass 液态玻璃</div>
+        <div class="muted small">全新 Apple Liquid Glass 晶透液态玻璃视觉体系 · 珠光晨雾与曜石极光昼夜自适应。</div>
       </div>
-      <div class="btn-row" style="margin-top:14px">
-        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(s.theme === 'dark' ? 'sun' : 'moon', 14)} ${s.theme === 'dark' ? '切换浅色外观' : '切换深色外观'}</button>
+      <div class="seg" role="group" aria-label="外观明暗模式">
+        <button class="seg-btn ${s.theme !== 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme="light">${uiIcon('sun', 14)} 浅色模式</button>
+        <button class="seg-btn ${s.theme === 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme="dark">${uiIcon('moon', 14)} 深色模式</button>
       </div>
     </div>
 
@@ -67,13 +55,13 @@ export function renderSettings() {
     <div class="card form-card" id="pwaOfflineCard">
       ${env.isInsecureLan ? `
         <div class="quiz-note bad" style="margin-bottom:12px">
-          <div style="font-weight:800;margin-bottom:4px">⚠️ 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('alert-triangle', 14)} 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
           <div class="small">手机 Chrome / 自带浏览器出于安全限制，也禁止对 <code>http://局域网IP</code> 开启离线缓存与桌面安装。要做到<b>没电脑、没 VPN 也随时能进</b>，请用手机系统浏览器打开永久离线网址并添加到手机桌面，再导入一次 <code>.vpack</code> 语音包即可。</div>
         </div>
       ` : ''}
       ${env.isWeChat ? `
         <div class="quiz-note bad" style="margin-bottom:12px">
-          <div style="font-weight:800;margin-bottom:4px">⚠️ 检测到微信内置浏览器</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('alert-triangle', 14)} 检测到微信内置浏览器</div>
           <div class="small">微信内无法安装到桌面，关闭后缓存也可能被回收。请点击右上角 <b>···</b> → 选择 <b>「在浏览器打开」</b>（Chrome / 手机自带浏览器），再点击下方一键缓存和安装。</div>
         </div>
       ` : ''}
@@ -81,9 +69,9 @@ export function renderSettings() {
       <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
 
       <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>🔄 一键补齐并验证离线缓存</button>
-        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>📲 安装到手机桌面</button>
-        <button class="btn btn-sm" type="button" data-action="copy-perm-url">📋 复制永久离线网址</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('refresh', 14)} 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('smartphone', 14)} 安装到手机桌面</button>
+        <button class="btn btn-sm" type="button" data-action="copy-perm-url">${uiIcon('copy', 14)} 复制永久离线网址</button>
       </div>
       <div class="muted small" id="pwaActionProg">
         永久免 VPN 离线网址：<code>${esc(PERM_PWA_URL)}</code>（安卓首次联网打开一次并缓存完成后，关掉电脑、开飞行模式都能像本地 App 一样秒开；<code>.vpack</code> 语音包需在该永久网址下导入一次）。
@@ -101,7 +89,7 @@ export function renderSettings() {
               : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。'}
           </div>
         </div>
-        <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">▶ 试听当前标准音色</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">${uiIcon('play', 13)} 试听当前标准音色</button>
       </div>
 
       <div class="form-group">
@@ -163,8 +151,8 @@ export function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
-        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">📦 导入离线语音包 (.vpack)</button>
-        <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
+        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">${uiIcon('package', 13)} 导入离线语音包 (.vpack)</button>
+        <button class="btn btn-xs" type="button" data-action="clear-audio-cache">${uiIcon('trash', 13)} 清理语音缓存</button>
       </div>
       <div class="muted small" id="vpackImportProg" style="margin-top:6px">
         零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
@@ -172,12 +160,12 @@ export function renderSettings() {
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
         <div class="quiz-note ok" style="margin-top:14px">
-          <div style="font-weight:800;margin-bottom:4px">🏠 家里同 Wi-Fi 临时直连（需电脑开机）</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('wifi', 14)} 家里同 Wi-Fi 临时直连（需电脑开机）</div>
           <div class="small" style="margin-bottom:8px">适合在家连着同一个 Wi-Fi 时临时同步本机最新语音缓存；出门或关电脑后请改用上方 <b>永久离线网址</b>（<code>${esc(PERM_PWA_URL)}</code>）：</div>
           ${vStatus.lanUrls.map((u) => `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
               <code>${esc(u)}</code>
-              <button class="btn btn-xs btn-primary" type="button" data-action="copy-lan-url" data-url="${esc(u)}">📋 复制链接</button>
+              <button class="btn btn-xs btn-primary" type="button" data-action="copy-lan-url" data-url="${esc(u)}">${uiIcon('copy', 12)} 复制链接</button>
             </div>
           `).join('')}
           <div class="muted small" style="margin-top:6px">提示：如手机首次打不开，请在 Windows 防火墙中允许 Python 或放行该端口。</div>
@@ -238,16 +226,16 @@ export function renderSettings() {
         <label class="check"><input type="checkbox" id="clAuto" ${getAutoSync() ? 'checked' : ''}> 开启自动同步（打开页面 &amp; 学习变更时自动智能合并）</label>
       </div>
       <div class="btn-row">
-        <button class="btn btn-primary" type="button" data-action="cloud-sync-now">🔄 智能双向合并同步</button>
-        <button class="btn" type="button" data-action="cloud-push">⬆️ 强制上传本机</button>
-        <button class="btn" type="button" data-action="cloud-pull">⬇️ 下载并合并到本机</button>
+        <button class="btn btn-primary" type="button" data-action="cloud-sync-now">${uiIcon('refresh', 14)} 智能双向合并同步</button>
+        <button class="btn" type="button" data-action="cloud-push">${uiIcon('upload', 14)} 强制上传本机</button>
+        <button class="btn" type="button" data-action="cloud-pull">${uiIcon('download', 14)} 下载并合并到本机</button>
       </div>
       <p class="muted small" id="cloudStatus" style="margin-top:10px">
-        ${pass ? '同步口令已就绪 ✓' : '未设置同步口令。'}
+        ${pass ? '同步口令已就绪' : '未设置同步口令。'}
       </p>
 
       <div class="form-group" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-        <label>🌐 自定义云端域名（选填：绑自己域名实现 4G/5G 全免 VPN）</label>
+        <label class="inline-meta">${uiIcon('globe', 14)} 自定义云端域名（选填：绑自己域名实现 4G/5G 全免 VPN）</label>
         <div class="btn-row tight">
           <input class="input" style="flex:1" id="clOrigin" type="url" value="${esc(s.cloudOrigin || '')}" placeholder="默认 https://vocab-helper-blond.vercel.app">
           <button class="btn" type="button" data-action="cloud-save-origin">保存域名</button>
@@ -259,12 +247,11 @@ export function renderSettings() {
     <div class="section-title"><h2>${uiIcon('download', 16)} 数据备份与重置</h2></div>
     <div class="card form-card">
       <div class="btn-row tight" style="margin-bottom:14px">
-        <button class="btn" type="button" data-action="toggle-theme">${s.theme === 'dark' ? '☀️ 切换浅色模式' : '🌙 切换深色模式'}</button>
-        <button class="btn" type="button" data-action="export-data">⬇️ 导出全量备份（含看图）</button>
-        <button class="btn" type="button" data-action="import-data">⬆️ 导入备份（兼容旧版 v68）</button>
+        <button class="btn" type="button" data-action="export-data">${uiIcon('download', 14)} 导出全量备份（含看图）</button>
+        <button class="btn" type="button" data-action="import-data">${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）</button>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:12px">
-        <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">🗑 清空全部学习进度</button>
+        <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">${uiIcon('trash', 14)} 清空全部学习进度</button>
       </div>
     </div>
   `;
@@ -275,8 +262,8 @@ function formatPwaStatusHtml(r) {
     return `<span class="tag">当前环境不支持离线 PWA</span> <span class="muted">请改用 HTTPS 永久网址在手机浏览器打开</span>`;
   }
   const coreTag = r.ready
-    ? `<span class="tag tag-green">✅ 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
-    : `<span class="tag tag-blue">⏳ 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
+    ? `<span class="tag tag-green">${uiIcon('check-circle', 12)} 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
+    : `<span class="tag tag-blue">${uiIcon('clock', 12)} 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
   const optText = `配图与图标 ${r.cachedOptional}/${r.totalOptional}`;
   const persistText = r.persisted ? '持久化防清理：已锁定 ✓' : '持久化防清理：点左侧按钮可申请';
   const appText = r.isStandalone ? '已作为桌面 App 打开 ✓' : (r.canPromptInstall ? '可直接一键安装到桌面' : '可在浏览器菜单点「添加到主屏幕」');
@@ -309,7 +296,7 @@ export function afterSettingsRender(rerender) {
   bind('setErrorMasterStreak', 'change', (el) => { setSettings({ errorMasterStreak: parseInt(el.value, 10) || 2 }); toast('错词攻克条件已更新', 'success'); });
   bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
   bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
-  bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步 ☁️' : '已关闭自动同步'); });
+  bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步' : '已关闭自动同步'); });
 
   getClientAudioCacheCount().then((cnt) => {
     const info = document.getElementById('audioCacheInfo');
@@ -327,7 +314,7 @@ export function handleSettingsAction(action, el, rerender) {
     case 'copy-perm-url': {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(PERM_PWA_URL)
-          .then(() => toast('永久离线网址已复制 📋，请在手机系统浏览器打开', 'success', 3800))
+          .then(() => toast('永久离线网址已复制，请在手机系统浏览器打开', 'success', 3800))
           .catch(() => toast(`请复制网址：${PERM_PWA_URL}`));
       } else {
         toast(`请复制网址：${PERM_PWA_URL}`);
@@ -346,10 +333,10 @@ export function handleSettingsAction(action, el, rerender) {
         if (box) box.innerHTML = formatPwaStatusHtml(res.readiness);
         const elP = document.getElementById('pwaActionProg');
         const msg = res.readiness.ready
-          ? `✅ 已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
+          ? `已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
           : `缓存完成 ${res.done}/${res.total}（失败 ${res.failed}），请刷新页面后再试一次。`;
         if (elP) elP.textContent = msg;
-        toast(res.readiness.ready ? '整站已完全离线缓存 ✅' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
+        toast(res.readiness.ready ? '整站已完全离线缓存' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
       }).catch((e) => {
         const elP = document.getElementById('pwaActionProg');
         if (elP) elP.textContent = `离线缓存失败：${e.message}`;
@@ -360,7 +347,7 @@ export function handleSettingsAction(action, el, rerender) {
     case 'pwa-install': {
       promptPwaInstall().then((res) => {
         if (res.supported && res.outcome === 'accepted') {
-          toast('已添加到手机桌面 🎉，以后直接点桌面图标免电脑秒开！', 'success', 4500);
+          toast('已添加到手机桌面，以后直接点桌面图标免电脑秒开', 'success', 4500);
           rerender();
         } else if (res.supported) {
           toast('已取消桌面安装');
@@ -418,7 +405,7 @@ export function handleSettingsAction(action, el, rerender) {
             if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
             else setSettings({ voiceId: res.voice });
           }
-          toast(`✅ 已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听！`, 'success', 4500);
+          toast(`已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听`, 'success', 4500);
           rerender();
         }).catch((e) => {
           const elProg = document.getElementById('vpackImportProg');
@@ -434,7 +421,7 @@ export function handleSettingsAction(action, el, rerender) {
       if (!url) return true;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(url)
-          .then(() => toast('手机直连网址已复制 📋', 'success'))
+          .then(() => toast('手机直连网址已复制', 'success'))
           .catch(() => toast(`请手动复制：${url}`));
       } else {
         toast(`手机打开：${url}`);
@@ -465,9 +452,9 @@ export function handleSettingsAction(action, el, rerender) {
     case 'cloud-sync-now': {
       toast('正在智能合并同步…');
       cloudSync().then((res) => {
-        if (res === 'pulled') toast('已合并云端最新进度 ☁️', 'success');
-        else if (res === 'merged-pushed') toast('已双向合并并上传到云端 ☁️', 'success');
-        else if (res === 'pushed') toast('已上传进度到云端 ☁️', 'success');
+        if (res === 'pulled') toast('已合并云端最新进度', 'success');
+        else if (res === 'merged-pushed') toast('已双向合并并上传到云端', 'success');
+        else if (res === 'pushed') toast('已上传进度到云端', 'success');
         else if (res === 'noop') toast('云端暂无进度：请先在有进度的设备上点击上传', 'error');
         else toast('双端进度已是最新 ✓', 'success');
         rerender();
@@ -476,14 +463,14 @@ export function handleSettingsAction(action, el, rerender) {
     }
     case 'cloud-push': {
       toast('正在上传进度…');
-      cloudPush().then((t) => toast(`已上传到云端 ☁️ ${new Date(t).toLocaleTimeString()}`, 'success'))
+      cloudPush().then((t) => toast(`已上传到云端 ${new Date(t).toLocaleTimeString()}`, 'success'))
         .catch((e) => toast(`上传失败：${e.message}`, 'error', 4200));
       return true;
     }
     case 'cloud-pull': {
       toast('正在下载并合并…');
       cloudPull().then((res) => {
-        if (res === 'merged') { toast('已下载并智能合并云端进度 ☁️', 'success'); rerender(); }
+        if (res === 'merged') { toast('已下载并智能合并云端进度', 'success'); rerender(); }
         else toast('云端还没有数据，可先上传本机进度');
       }).catch((e) => toast(`下载失败：${e.message}`, 'error', 4200));
       return true;
@@ -492,7 +479,7 @@ export function handleSettingsAction(action, el, rerender) {
       const json = exportFullBackup(exportSceneSyncObject());
       const blob = new Blob([json], { type: 'application/json' });
       downloadBlob(blob, `vocab-pro-backup-${new Date().toISOString().slice(0, 10)}.json`);
-      toast('全量备份已导出（包含主词库 + 生活场景）⬇️', 'success');
+      toast('全量备份已导出（包含主词库 + 生活场景）', 'success');
       return true;
     }
     case 'import-data': {

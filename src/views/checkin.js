@@ -73,7 +73,7 @@ export function renderCheckin() {
             </div>
             <div class="btn-row tight">
               <button class="btn btn-sm btn-primary" type="button" data-action="checkin-preview" data-idx="${i}">预览</button>
-              <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${i}">💾 PNG</button>
+              <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${i}">${uiIcon('download', 13)} PNG</button>
             </div>
           </div>
         </div>
@@ -106,7 +106,7 @@ export function renderCheckin() {
           </div>
         </div>
         <div class="btn-row">
-          <button class="btn btn-primary" type="button" data-action="checkin-manual">🖼️ 生成打卡海报</button>
+          <button class="btn btn-primary" type="button" data-action="checkin-manual">${uiIcon('image', 15)} 生成打卡海报</button>
         </div>
       </div>
     </details>
@@ -132,8 +132,8 @@ export function openCheckinModal(idxOrObj) {
 
   const renderBody = () => `
     <div class="modal-head">
-      <h3>📸 打卡海报预览</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('camera', 16)} 打卡海报预览</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="seg" style="margin-bottom:14px">
@@ -143,7 +143,7 @@ export function openCheckinModal(idxOrObj) {
       </div>
       <div id="posterPreviewSlot">${renderCheckinPreviewHtml(rec, themeId, streak)}</div>
       <div class="btn-row center" style="margin-top:16px">
-        <button class="btn btn-primary btn-lg" type="button" id="posterDownloadBtn">💾 保存高清 PNG</button>
+        <button class="btn btn-primary btn-lg" type="button" id="posterDownloadBtn">${uiIcon('download', 15)} 保存高清 PNG</button>
         <button class="btn" type="button" data-action="modal-close">关闭</button>
       </div>
       <p class="muted small center" style="margin-top:10px">提示：也可直接手机截图保存。</p>
@@ -165,7 +165,7 @@ export function openCheckinModal(idxOrObj) {
     }
     if (e.target.closest('#posterDownloadBtn')) {
       saveCheckinPng(rec, themeId, streak)
-        .then(() => toast('高清打卡海报已保存 ⬇️', 'success'))
+        .then(() => toast('高清打卡海报已保存', 'success'))
         .catch((err) => toast(err.message, 'error'));
     }
   });
@@ -177,6 +177,6 @@ export function downloadCheckinByIdx(idxOrObj) {
   const themeId = getState().settings.posterTheme || 'indigo';
   const streak = todayStats().streak;
   saveCheckinPng(rec, themeId, streak)
-    .then(() => toast('高清打卡海报已保存 ⬇️', 'success'))
+    .then(() => toast('高清打卡海报已保存', 'success'))
     .catch((err) => toast(err.message, 'error'));
 }

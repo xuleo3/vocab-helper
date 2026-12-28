@@ -44,7 +44,6 @@ export function defaultSettings() {
     dailyGoal: 30,
     cloudOrigin: '',              // '' = default https://vocab-helper-blond.vercel.app
     posterTheme: 'indigo',        // 'indigo' | 'emerald' | 'midnight'
-    uiStyle: 'minimal',           // 'minimal' | 'paper' | 'classic'
     theme: 'light'
   };
 }
@@ -109,7 +108,7 @@ function migrateLegacyState(rawObj) {
   // Ensure default voice is AvaNeural US unless user explicitly chose a neural voice
   if (!mergedSettings.voiceId) mergedSettings.voiceId = 'en-US-AvaNeural';
   if (!mergedSettings.accent) mergedSettings.accent = 'en-US';
-  if (!['minimal', 'paper', 'classic'].includes(mergedSettings.uiStyle)) mergedSettings.uiStyle = 'minimal';
+  delete mergedSettings.uiStyle;
 
   // Seed SRS lazily from existing mastered words if SRS is empty
   const srs = Object.assign({}, rawObj.srs || {});
@@ -1212,14 +1211,6 @@ export function mergeSyncObject(remote) {
   }
 
   saveQuiet();
-}
-
-export function setUiStyle(style) {
-  const valid = ['minimal', 'paper', 'classic'].includes(style) ? style : 'minimal';
-  const st = getState();
-  st.settings.uiStyle = valid;
-  saveQuiet();
-  return valid;
 }
 
 export function recordLastStudy(bookId, unitId = '') {

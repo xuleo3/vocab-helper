@@ -281,11 +281,11 @@ export function getVoiceStatus() {
   const settings = getState().settings || {};
   const eng = settings.voiceEngine || 'auto';
   let label = activeEngineLabel;
-  if (eng === 'browser') label = '🔊 浏览器优选语音';
-  else if (eng === 'dict') label = '🎙️ 词典原声 + 神经语音';
-  else if (localTtsAvailable) label = '🎙️ 微软神经语音 · 本地高清';
-  else if (!cloudTtsFailed) label = '🎙️ 神经语音 + 词典原声';
-  else label = '🎙️ 词典真人原声';
+  if (eng === 'browser') label = '浏览器优选语音';
+  else if (eng === 'dict') label = '词典原声 + 神经语音';
+  else if (localTtsAvailable) label = '微软神经语音 · 本地高清';
+  else if (!cloudTtsFailed) label = '神经语音 + 词典原声';
+  else label = '词典真人原声';
   return {
     localTtsAvailable,
     localCacheStats,
@@ -299,7 +299,7 @@ export function getVoiceStatus() {
 export async function probeCapabilities() {
   if (typeof location === 'undefined' || location.protocol === 'file:') {
     localTtsAvailable = false;
-    activeEngineLabel = '🎙️ 词典原声';
+    activeEngineLabel = '词典原声';
     notifyStatus();
     return getVoiceStatus();
   }
@@ -313,12 +313,12 @@ export async function probeCapabilities() {
       localTtsAvailable = !!(j && j.ok && j.tts);
       localCacheStats = { files: j.cacheFiles || 0, bytes: j.cacheBytes || 0 };
       lanUrls = Array.isArray(j.lanUrls) ? j.lanUrls : [];
-      activeEngineLabel = localTtsAvailable ? '🎙️ 微软神经语音 · 本地高清' : '🎙️ 词典原声';
+      activeEngineLabel = localTtsAvailable ? '微软神经语音 · 本地高清' : '词典原声';
     }
   } catch (e) {
     localTtsAvailable = false;
     lanUrls = [];
-    activeEngineLabel = '🎙️ 神经语音 + 词典原声';
+    activeEngineLabel = '神经语音 + 词典原声';
   }
   notifyStatus();
 

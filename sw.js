@@ -4,15 +4,15 @@
 // - Best-effort precaches icons & scene images
 // - Instant cache-first boot for navigation, built-in datasets & TTS MP3
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v400';
+const APP_CACHE = 'vocab-pro-app-v412';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=400',
-  './dist/app.bundle.js?v=400',
+  './css/app.css?v=412',
+  './dist/app.bundle.js?v=412',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',

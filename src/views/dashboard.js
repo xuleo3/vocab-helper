@@ -125,7 +125,7 @@ export function renderDashboard() {
 
     <div class="section-title">
       <h2>词库进度</h2>
-      <button class="btn btn-sm btn-ghost" type="button" data-action="nav" data-to="books">查看全部 →</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-action="nav" data-to="books">查看全部 ${uiIcon('arrow-right', 14)}</button>
     </div>
     <div class="card-list">
       ${books.map((b) => {
@@ -142,15 +142,15 @@ export function renderDashboard() {
       }).join('')}
     </div>
 
-    <div class="section-title"><h2>☁️ 多设备智能云同步</h2></div>
+    <div class="section-title"><h2>${uiIcon('cloud', 16)} 多设备智能云同步</h2></div>
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
       <div>
-        <div style="font-weight:750">${hasPass ? '同步口令已配置 ✓（支持主词库 + 看图智能合并）' : '尚未设置同步口令'}</div>
+        <div style="font-weight:750">${hasPass ? '同步口令已配置（支持主词库 + 看图智能合并）' : '尚未设置同步口令'}</div>
         <div class="muted small">手机与电脑填写同一口令即可双向智能合并进度，离线练习互不覆盖。</div>
       </div>
       <div class="btn-row tight">
-        <button class="btn btn-sm btn-primary" type="button" data-action="cloud-sync-now">🔄 立即智能同步</button>
-        <button class="btn btn-sm" type="button" data-action="nav" data-to="settings">⚙️ 同步与语音设置</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="cloud-sync-now">${uiIcon('refresh', 14)} 立即智能同步</button>
+        <button class="btn btn-sm" type="button" data-action="nav" data-to="settings">${uiIcon('settings', 14)} 同步与语音设置</button>
       </div>
     </div>
   `;

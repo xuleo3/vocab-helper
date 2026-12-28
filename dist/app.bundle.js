@@ -845,7 +845,6 @@ function defaultSettings() {
     dailyGoal: 30,
     cloudOrigin: '',              // '' = default https://vocab-helper-blond.vercel.app
     posterTheme: 'indigo',        // 'indigo' | 'emerald' | 'midnight'
-    uiStyle: 'minimal',           // 'minimal' | 'paper' | 'classic'
     theme: 'light'
   };
 }
@@ -910,7 +909,7 @@ function migrateLegacyState(rawObj) {
   // Ensure default voice is AvaNeural US unless user explicitly chose a neural voice
   if (!mergedSettings.voiceId) mergedSettings.voiceId = 'en-US-AvaNeural';
   if (!mergedSettings.accent) mergedSettings.accent = 'en-US';
-  if (!['minimal', 'paper', 'classic'].includes(mergedSettings.uiStyle)) mergedSettings.uiStyle = 'minimal';
+  delete mergedSettings.uiStyle;
 
   // Seed SRS lazily from existing mastered words if SRS is empty
   const srs = Object.assign({}, rawObj.srs || {});
@@ -1954,13 +1953,6 @@ function mergeSyncObject(remote) {
 
   saveQuiet();
 }
-function setUiStyle(style) {
-  const valid = ['minimal', 'paper', 'classic'].includes(style) ? style : 'minimal';
-  const st = getState();
-  st.settings.uiStyle = valid;
-  saveQuiet();
-  return valid;
-}
 function recordLastStudy(bookId, unitId = '') {
   if (!bookId) return;
   const st = getState();
@@ -2041,7 +2033,6 @@ exports.importFullBackup = importFullBackup;
 exports.resetAll = resetAll;
 exports.exportSyncObject = exportSyncObject;
 exports.mergeSyncObject = mergeSyncObject;
-exports.setUiStyle = setUiStyle;
 exports.recordLastStudy = recordLastStudy;
 exports.saveQuiet = saveQuiet;
 
@@ -2773,11 +2764,11 @@ function getVoiceStatus() {
   const settings = getState().settings || {};
   const eng = settings.voiceEngine || 'auto';
   let label = activeEngineLabel;
-  if (eng === 'browser') label = '🔊 浏览器优选语音';
-  else if (eng === 'dict') label = '🎙️ 词典原声 + 神经语音';
-  else if (localTtsAvailable) label = '🎙️ 微软神经语音 · 本地高清';
-  else if (!cloudTtsFailed) label = '🎙️ 神经语音 + 词典原声';
-  else label = '🎙️ 词典真人原声';
+  if (eng === 'browser') label = '浏览器优选语音';
+  else if (eng === 'dict') label = '词典原声 + 神经语音';
+  else if (localTtsAvailable) label = '微软神经语音 · 本地高清';
+  else if (!cloudTtsFailed) label = '神经语音 + 词典原声';
+  else label = '词典真人原声';
   return {
     localTtsAvailable,
     localCacheStats,
@@ -2790,7 +2781,7 @@ function getVoiceStatus() {
 async function probeCapabilities() {
   if (typeof location === 'undefined' || location.protocol === 'file:') {
     localTtsAvailable = false;
-    activeEngineLabel = '🎙️ 词典原声';
+    activeEngineLabel = '词典原声';
     notifyStatus();
     return getVoiceStatus();
   }
@@ -2804,12 +2795,12 @@ async function probeCapabilities() {
       localTtsAvailable = !!(j && j.ok && j.tts);
       localCacheStats = { files: j.cacheFiles || 0, bytes: j.cacheBytes || 0 };
       lanUrls = Array.isArray(j.lanUrls) ? j.lanUrls : [];
-      activeEngineLabel = localTtsAvailable ? '🎙️ 微软神经语音 · 本地高清' : '🎙️ 词典原声';
+      activeEngineLabel = localTtsAvailable ? '微软神经语音 · 本地高清' : '词典原声';
     }
   } catch (e) {
     localTtsAvailable = false;
     lanUrls = [];
-    activeEngineLabel = '🎙️ 神经语音 + 词典原声';
+    activeEngineLabel = '神经语音 + 词典原声';
   }
   notifyStatus();
 
@@ -3527,13 +3518,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v400';
+const APP_CACHE_NAME = 'vocab-pro-app-v412';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './css/app.css?v=400',
-  './dist/app.bundle.js?v=400',
+  './css/app.css?v=412',
+  './dist/app.bundle.js?v=412',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -3795,7 +3786,20 @@ const ICON_PATHS = {
   type: '<polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   lightbulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
-  package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>'
+  package: '<path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>',
+  'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  award: '<circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/>',
+  rewind: '<polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/>',
+  'check-square': '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  square: '<rect x="3" y="3" width="18" height="18" rx="2.5"/>',
+  'file-text': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>'
 };
 function uiIcon(name, size = 16, cls = '') {
   const path = ICON_PATHS[name] || ICON_PATHS.sparkles;
@@ -3825,28 +3829,83 @@ function toast(msg, type = 'info', duration = 2600) {
     setTimeout(() => el.remove(), 260);
   }, duration);
 }
+
+let lastFocusedEl = null;
+
+function getFocusable(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
 function modal(html, opts = {}) {
   const root = document.getElementById('modalRoot');
   if (!root) return null;
+  if (!root.querySelector('.modal-overlay')) {
+    lastFocusedEl = document.activeElement && typeof document.activeElement.focus === 'function'
+      ? document.activeElement
+      : null;
+  }
   root.innerHTML = '';
   const overlay = document.createElement('div');
-  overlay.className = 'modal-overlay';
-  overlay.innerHTML = `<div class="modal ${opts.size || ''}" role="dialog" aria-modal="true">${html}</div>`;
+  overlay.className = `modal-overlay${opts.sheet ? ' sheet-overlay' : ''}`;
+  const sheetCls = opts.sheet ? ' modal-sheet' : '';
+  overlay.innerHTML = `<div class="modal ${opts.size || ''}${sheetCls}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
   root.appendChild(overlay);
+  const dialog = overlay.querySelector('.modal');
+
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay && !opts.noDismiss) closeModal();
   });
+
+  // Trap Tab / Shift+Tab focus inside dialog
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const focusables = getFocusable(dialog);
+    if (!focusables.length) {
+      e.preventDefault();
+      if (dialog) dialog.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || document.activeElement === dialog) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  requestAnimationFrame(() => {
+    if (!dialog || !dialog.isConnected) return;
+    const firstInput = dialog.querySelector('input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])');
+    const firstBtn = dialog.querySelector('button:not([disabled])');
+    const target = firstInput || firstBtn || dialog;
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  });
+
   return overlay;
 }
 function closeModal() {
   const root = document.getElementById('modalRoot');
   if (root) root.innerHTML = '';
+  const prev = lastFocusedEl;
+  lastFocusedEl = null;
+  if (prev && prev.isConnected && typeof prev.focus === 'function') {
+    requestAnimationFrame(() => {
+      try { prev.focus({ preventScroll: true }); } catch (e) {}
+    });
+  }
 }
 function confirmBox(title, message, onYes, opts = {}) {
   const html = `
     <div class="modal-head">
       <h3>${esc(title)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body"><p class="muted">${esc(message)}</p></div>
     <div class="modal-foot">
@@ -4077,7 +4136,7 @@ function renderDashboard() {
 
     <div class="section-title">
       <h2>词库进度</h2>
-      <button class="btn btn-sm btn-ghost" type="button" data-action="nav" data-to="books">查看全部 →</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-action="nav" data-to="books">查看全部 ${uiIcon('arrow-right', 14)}</button>
     </div>
     <div class="card-list">
       ${books.map((b) => {
@@ -4094,15 +4153,15 @@ function renderDashboard() {
       }).join('')}
     </div>
 
-    <div class="section-title"><h2>☁️ 多设备智能云同步</h2></div>
+    <div class="section-title"><h2>${uiIcon('cloud', 16)} 多设备智能云同步</h2></div>
     <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
       <div>
-        <div style="font-weight:750">${hasPass ? '同步口令已配置 ✓（支持主词库 + 看图智能合并）' : '尚未设置同步口令'}</div>
+        <div style="font-weight:750">${hasPass ? '同步口令已配置（支持主词库 + 看图智能合并）' : '尚未设置同步口令'}</div>
         <div class="muted small">手机与电脑填写同一口令即可双向智能合并进度，离线练习互不覆盖。</div>
       </div>
       <div class="btn-row tight">
-        <button class="btn btn-sm btn-primary" type="button" data-action="cloud-sync-now">🔄 立即智能同步</button>
-        <button class="btn btn-sm" type="button" data-action="nav" data-to="settings">⚙️ 同步与语音设置</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="cloud-sync-now">${uiIcon('refresh', 14)} 立即智能同步</button>
+        <button class="btn btn-sm" type="button" data-action="nav" data-to="settings">${uiIcon('settings', 14)} 同步与语音设置</button>
       </div>
     </div>
   `;
@@ -4383,8 +4442,8 @@ function renderBooks() {
 function openImportModal(onSuccess) {
   const html = `
     <div class="modal-head">
-      <h3>➕ 导入自定义单词本</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('plus', 16)} 导入自定义单词本</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
@@ -4722,7 +4781,7 @@ function startContinuousPlayer(mode, opts = {}) {
   }
   if (opts.greenOnly) {
     ids = ids.filter((id) => isWangluGreen(id));
-    if (!ids.length) { toast('本单元还没有标绿的单词：点 ⚪ 或按 G 键即可标绿', 'error'); return; }
+    if (!ids.length) { toast('本单元还没有标绿的单词：点圆点按钮或按 G 键即可标绿', 'error'); return; }
     startIdx = 0;
   }
 
@@ -4809,7 +4868,7 @@ function setPlayerRange(startOneBased, endOneBased) {
   if (lp) lp.checked = true;
   renderFloatingPlayer();
   updatePlayerInlineUI();
-  toast(`已设区间循环：第 ${player.rangeStart} ~ ${player.rangeEnd} 词 🔁`, 'success');
+  toast(`已设区间循环：第 ${player.rangeStart} ~ ${player.rangeEnd} 词`, 'success');
 }
 function clearPlayerRange() {
   player.rangeStart = 0;
@@ -4847,17 +4906,17 @@ function openJumpRangeModal(rerender) {
 
   const ov = modal(`
     <div class="modal-head">
-      <h3>🎯 快捷跳词 / 区间循环（共 ${total} 词）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('target', 16)} 快捷跳词 / 区间循环（共 ${total} 词）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
         <label>一键快捷跳转</label>
         <div class="btn-row tight">
-          <button class="btn btn-sm btn-soft" type="button" id="jpStart">⏮ 回到第 1 词</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpBack20">⏪ 往前 20 词 (→#${back20})</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpFirst20">🔁 循环前 20 词 (1–${Math.min(20, total)})</button>
-          <button class="btn btn-sm btn-soft" type="button" id="jpRound20">🔁 本组 20 词 (${back20}–${curPos})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpStart">${uiIcon('skip-back', 13)} 回到第 1 词</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpBack20">${uiIcon('rewind', 13)} 往前 20 词 (→#${back20})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpFirst20">${uiIcon('repeat', 13)} 循环前 20 词 (1–${Math.min(20, total)})</button>
+          <button class="btn btn-sm btn-soft" type="button" id="jpRound20">${uiIcon('repeat', 13)} 本组 20 词 (${back20}–${curPos})</button>
         </div>
       </div>
 
@@ -4865,7 +4924,7 @@ function openJumpRangeModal(rerender) {
         <label>直接跳到指定序号（当前在第 <b>${curPos}</b> 词）</label>
         <div class="btn-row tight">
           <input class="input" id="jpIndex" type="number" min="1" max="${total}" value="${curPos}" inputmode="numeric" style="flex:1">
-          <button class="btn btn-primary" type="button" id="jpGoBtn">▶ 立刻从此词播</button>
+          <button class="btn btn-primary" type="button" id="jpGoBtn">${uiIcon('play', 12)} 立刻从此词播</button>
         </div>
       </div>
 
@@ -4974,7 +5033,7 @@ function renderFloatingPlayer() {
         <button class="fp-btn" type="button" data-action="studio-prev" title="上一个 (←)">${uiIcon('chevron-left', 15)}</button>
         <button class="fp-btn" type="button" data-action="studio-next" title="下一个 (→)">${uiIcon('chevron-right', 15)}</button>
         <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">跳词</button>
-        ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)">${isGreen ? '🟢' : '⚪'}</button>` : ''}
+        ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
         <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">${uiIcon('target', 14)}</button>
         ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">${uiIcon('stop', 12)}</button>` : ''}
       </div>
@@ -5002,7 +5061,7 @@ function toggleWangluGreenInPlace(wid) {
   const targetWid = wid || (player.ids[Math.min(player.idx, player.ids.length - 1)] || '');
   if (!targetWid) return;
   const on = toggleWangluGreen(targetWid);
-  toast(on ? '已标绿 🟢' : '已取消绿色标记');
+  toast(on ? '已标绿强化' : '已取消绿色标记');
 
   const row = document.querySelector(`#wordList .word-row[data-wid="${CSS.escape(targetWid)}"]`);
   if (row) {
@@ -5010,12 +5069,12 @@ function toggleWangluGreenInPlace(wid) {
     const btn = row.querySelector('.green-btn');
     if (btn) {
       btn.classList.toggle('on', on);
-      btn.textContent = on ? '🟢' : '⚪';
+      btn.setAttribute('aria-label', on ? '取消标绿' : '标绿');
     }
   }
   const greenCount = currentBrowseIds.filter((id) => isWangluGreen(id)).length;
   const greenPlayBtn = document.getElementById('wangluGreenPlayBtn');
-  if (greenPlayBtn) greenPlayBtn.textContent = `▶ 只听绿色（${greenCount}）`;
+  if (greenPlayBtn) greenPlayBtn.innerHTML = `${uiIcon('play', 12)} 只听绿色（${greenCount}）`;
   renderFloatingPlayer();
 }
 
@@ -5038,7 +5097,7 @@ function renderStudy(params = {}) {
     const books = getVisibleBooks();
     return `
       <div class="page-head">
-        <h1>📖 学习工作台</h1>
+        <h1>${uiIcon('book', 22)} 学习工作台</h1>
         <p class="muted">选择一本词库开始浏览、拼写跟打、卡片记忆、相似词对比、王陆连续听写或口语跟读。</p>
       </div>
       <div class="book-grid">
@@ -5109,11 +5168,11 @@ function renderStudy(params = {}) {
       stopContinuousPlayer();
       html += `
         <div class="section-title">
-          <h2>📅 16 周出国口语跟读计划</h2>
+          <h2>${uiIcon('calendar', 16)} 16 周出国口语跟读计划</h2>
           <div class="btn-row tight">
             ${audioCacheTask.running
               ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
-              : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio">⬇️ 缓存整本语音 (${words.length})</button>`}
+              : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio">${uiIcon('download', 14)} 缓存整本语音 (${words.length})</button>`}
           </div>
         </div>
         <p class="muted small" style="margin-bottom:14px">每周一个真实生活场景：支持微软神经网络标准美音连续朗读、慢速跟读、遮挡英文练口译、遮挡中文练听力。</p>
@@ -5269,18 +5328,18 @@ function renderWangluStudioPanel(st) {
     <div class="card studio-player">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>🎧 王陆语料库 · 专业连续听写台</strong>
+          <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 专业连续听写台</strong>
           <div class="muted small">快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿生词 · <code>← / →</code> 上下切换</div>
         </div>
-        <span class="tag tag-blue" id="studioProgress">准备就绪（按 ▶ 或空格开始）</span>
+        <span class="tag tag-blue" id="studioProgress">准备就绪（按播放或空格开始）</span>
       </div>
 
       <div class="studio-controls">
-        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="wanglu">▶ 播放 / 继续</button>
-        <button class="btn btn-sm" type="button" data-action="studio-pause">⏸ 暂停</button>
-        <button class="btn btn-sm" type="button" data-action="studio-stop">⏹ 停止</button>
-        <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">▶ 只听绿色（${greenCount}）</button>
-        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">🧹 清空绿色</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="wanglu">${uiIcon('play', 12)} 播放 / 继续</button>
+        <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
+        <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
+        <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">${uiIcon('play', 12)} 只听绿色（${greenCount}）</button>
+        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 13)} 清空绿色</button>
       </div>
 
       <div class="studio-controls">
@@ -5306,19 +5365,19 @@ function renderWangluStudioPanel(st) {
             ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
           </select>
         </label>
-        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> 🙈 盲听遮词</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> 🔁 循环单元</label>
+        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
+        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
       </div>
 
       <div class="studio-seek">
-        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">⏮ 开头</button>
+        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
         <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
         <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
         <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
         <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
-        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">🎯 跳词/区间</button>
+        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
       </div>
-      <div class="muted small" style="margin-top:6px">📱 手机提示：下滑后底部常驻悬浮控制条，不用翻回顶部也能随时 <b>⏮ 开头 / -20 / 拖进度条 / #跳词 / 区间循环</b>，或点任意单词右侧的 <b>▶</b> 直接从该词开播。</div>
+      <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('smartphone', 13)} <span>手机下滑后底部常驻悬浮播控坞，随时跳回开头 / -20 / 拖动进度 / A-B 区间循环。</span></div>
     </div>
   `;
 }
@@ -5331,15 +5390,15 @@ function renderOralStudioPanel(st) {
     <div class="card studio-player">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>💬 口语跟读控制台（神经语音逐句领读）</strong>
+          <strong class="inline-meta">${uiIcon('message', 15)} 口语跟读控制台（神经语音逐句领读）</strong>
           <div class="muted small">开启「遮挡英文」练看中文说英文；开启「遮挡中文」练纯听理解；按 <code>空格</code> 暂停跟读。</div>
         </div>
         <span class="tag tag-blue" id="studioProgress">准备就绪</span>
       </div>
       <div class="studio-controls">
-        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="oral">▶ 连续领读</button>
-        <button class="btn btn-sm" type="button" data-action="studio-pause">⏸ 暂停</button>
-        <button class="btn btn-sm" type="button" data-action="studio-stop">⏹ 停止</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="studio-play" data-studio="oral">${uiIcon('play', 12)} 连续领读</button>
+        <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
+        <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
         <label class="muted small">语速
           <select class="input input-sm" id="oralRateSel">
             ${[0.7, 0.85, 0.95, 1.0, 1.15].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
@@ -5352,7 +5411,7 @@ function renderOralStudioPanel(st) {
         </label>
         <label class="check small"><input type="checkbox" id="oralHideEn" ${browseState.oralHideEn ? 'checked' : ''}> 遮挡英文</label>
         <label class="check small"><input type="checkbox" id="oralHideZh" ${browseState.oralHideZh ? 'checked' : ''}> 遮挡中文</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> 🔁 循环</label>
+        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环</label>
       </div>
     </div>
   `;
@@ -5397,7 +5456,7 @@ function renderStudyList(book, words, unitId, listMode) {
     ${words.length ? (
       audioCacheTask.running
         ? `<span class="tag tag-blue" id="unitCacheProg">正在缓存神经语音 ${audioCacheTask.done}/${audioCacheTask.total}…</span><button class="btn btn-xs btn-danger" type="button" data-action="cancel-unit-audio">取消</button>`
-        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元/整本微软神经网络美音离线存进浏览器，出门无 VPN 也可听">${unitId ? `⬇️ 缓存本单元语音 (${words.length})` : `⬇️ 缓存整本语音 (${words.length})`}</button>`
+        : `<button class="btn btn-sm btn-soft" type="button" data-action="cache-unit-audio" title="将本单元/整本微软神经网络美音离线存进浏览器，出门无 VPN 也可听">${uiIcon('download', 13)} ${unitId ? `缓存本单元语音 (${words.length})` : `缓存整本语音 (${words.length})`}</button>`
     ) : ''}
     <span class="muted small">${kw ? `匹配 ${filtered.length} / ` : ''}${words.length} ${isOral ? '句' : '词'}</span>
   </div>`;
@@ -5426,7 +5485,7 @@ function renderStudyList(book, words, unitId, listMode) {
           </div>
           <div class="typing-side">
             ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
-            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}">${green ? '🟢' : '⚪'}</button>` : ''}
+            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" aria-label="${green ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
             ${speakBtn(w.id)}
             <input class="input typing-in" data-wid="${esc(w.id)}" placeholder="根据中文默写英文，回车检查" autocomplete="off" spellcheck="false">
             <button class="btn btn-sm btn-primary" type="button" data-action="typing-check" data-wid="${esc(w.id)}">检查</button>
@@ -5446,9 +5505,9 @@ function renderStudyList(book, words, unitId, listMode) {
           </div>
           <div class="word-row-side">
             ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
-            ${isOral ? `<button class="icon-btn" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握">${mastered ? '✅' : '☑️'}</button>` : ''}
+            ${isOral ? `<button class="icon-btn icon-btn-sm ${mastered ? 'btn-mastered-on' : ''}" type="button" data-action="toggle-mastered-inline" data-wid="${esc(w.id)}" title="标记已掌握" aria-label="标记已掌握">${uiIcon(mastered ? 'check-square' : 'square', 15)}</button>` : ''}
             ${isListening ? `<button class="play-from-btn" type="button" data-action="studio-play-from" data-idx="${listIdx}" title="从第 ${listIdx + 1} 词开始连续朗读">${uiIcon('play', 11)}</button>` : ''}
-            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)">${green ? '🟢' : '⚪'}</button>` : ''}
+            ${isListening ? `<button class="green-btn ${green ? 'on' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿生词 (G)" aria-label="${green ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
             ${!isOral && listMode === 'inline' ? `<input class="input row-type-in" data-wid="${esc(w.id)}" placeholder="跟打一遍" autocomplete="off" spellcheck="false"><span class="row-type-fb" data-rid="${esc(w.id)}"></span>` : ''}
             ${speakBtn(w.id)}
           </div>
@@ -5573,7 +5632,7 @@ function renderStudyClusters(book) {
     <div class="card" style="margin-bottom:14px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div>
-          <strong>${isCet6 ? '🧩 六级词汇闪过 · 相似词对比记忆版（仅取本书 5,356 词）' : '⭐ 我的自定义相似词对比组'}</strong>
+          <strong class="inline-meta">${isCet6 ? `${uiIcon('layers', 15)} 六级词汇闪过 · 相似词对比记忆版（仅取本书 5,356 词）` : `${uiIcon('star-fill', 15)} 我的自定义相似词对比组`}</strong>
           <div class="muted small" style="margin-top:4px">
             ${isCet6
               ? '把长相相似、同词根、意思相近或相反的六级词放在一起串联记忆；随时可点顶部「列表模式」切回原书单元顺序。'
@@ -5606,7 +5665,7 @@ function renderStudyClusters(book) {
     html += `
       <div class="card empty-state">
         <div style="font-weight:700;margin-bottom:6px">${tab === 'custom' && !kw ? '还没有自建对比组' : '没有找到匹配的词组'}</div>
-        <div class="muted small">${tab === 'custom' && !kw ? '点击上方「＋ 新建我的对比组」，或在任意单词详情弹窗里点「🧩 加入对比组」即可随手归类！' : '试试换个关键词，或切换上面的分类标签。'}</div>
+        <div class="muted small">${tab === 'custom' && !kw ? '点击上方「新建我的对比组」，或在任意单词详情弹窗里点「加入对比组」即可随手归类！' : '试试换个关键词，或切换上面的分类标签。'}</div>
       </div>
     `;
     return html;
@@ -5708,8 +5767,8 @@ function openClusterEditorModal(existing, initialWordIds, rerender) {
   const selectedIds = Array.from(new Set(initialWordIds || []));
   const ov = modal(`
     <div class="modal-head">
-      <h3>${existing ? '✏️ 编辑对比词组' : '＋ 新建我的相似词对比组'}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${existing ? `${uiIcon('edit', 16)} 编辑对比词组` : `${uiIcon('plus', 16)} 新建我的相似词对比组`}</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
@@ -5820,8 +5879,8 @@ function openAddToClusterModal(wid, rerender) {
   const list = getCustomClusters();
   const ov = modal(`
     <div class="modal-head">
-      <h3>🧩 将「${esc(w.headword)}」加入对比组</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${uiIcon('layers', 16)} 将「${esc(w.headword)}」加入对比组</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       ${list.length ? `
@@ -5896,7 +5955,7 @@ function renderStudyCard(book, words) {
             <div class="flash-front-bottom">
               ${posBadge(w.pos)}
               ${speakBtn(w.id)}
-              <button class="star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="重要单词本">${inImp ? '★' : '☆'}</button>
+              <button class="star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="重要单词本" aria-label="重要单词本">${uiIcon(inImp ? 'star-fill' : 'star', 16)}</button>
             </div>
             <div class="muted small" style="margin-top:10px">点击卡片或按空格键翻面${timing === 'after' ? '（翻面或点认识/下一张时发音）' : ''}</div>
           </div>
@@ -6186,7 +6245,7 @@ function cardMark(know, rerender) {
   } else {
     toggleFrequent(w.id, true);
     cardState.flipped = true;
-    toast('已加入经常错词本 🔥（已翻面查看词根注释）');
+    toast('已加入经常错词本（已翻面查看词根注释）');
     if (timing !== 'manual') {
       speakWord(w);
       cardState.spokenIdx = curIdx;
@@ -6289,7 +6348,7 @@ async function startUnitAudioCache(rerender) {
   } else if (res.failed > 0 && res.newlyCached === 0 && res.skipped === 0) {
     toast('缓存失败，请检查网络连接', 'error');
   } else {
-    toast(`✅ 已离线缓存 ${res.newlyCached} 条神经美音（跳过已缓存 ${res.skipped} 条，出门无 VPN 可听）`, 'success', 3800);
+    toast(`已离线缓存 ${res.newlyCached} 条神经美音（跳过已缓存 ${res.skipped} 条，出门无 VPN 可听）`, 'success', 3800);
   }
 }
 
@@ -6311,7 +6370,7 @@ function openWordModal(wid, rerender) {
         ${w.phonetic ? `<span class="phonetic">${esc(w.phonetic)}</span>` : ''}
         ${speakBtn(w.id)}
       </div>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="meta-row">
@@ -6323,11 +6382,11 @@ function openWordModal(wid, rerender) {
       ${renderWordDetails(w)}
     </div>
     <div class="modal-foot">
-      <button class="btn ${mastered ? 'btn-success' : ''}" type="button" data-action="modal-toggle-mastered" data-wid="${esc(wid)}">${mastered ? '已掌握 ✓' : '标记掌握'}</button>
+      <button class="btn ${mastered ? 'btn-success' : ''}" type="button" data-action="modal-toggle-mastered" data-wid="${esc(wid)}">${mastered ? `${uiIcon('check', 14)} 已掌握` : '标记掌握'}</button>
       <button class="btn ${inFreq ? 'btn-danger' : ''}" type="button" data-action="modal-toggle-frequent" data-wid="${esc(wid)}">${inFreq ? '已在常错本' : '加入常错本'}</button>
-      <button class="btn star-btn ${inImp ? 'on' : ''}" type="button" data-action="modal-toggle-important" data-wid="${esc(wid)}">${inImp ? '★ 已在重要本' : '☆ 加入重要本'}</button>
-      <button class="btn btn-soft" type="button" data-action="add-to-cluster" data-wid="${esc(wid)}">🧩 加入对比组</button>
-      <button class="btn" type="button" data-action="edit-word" data-wid="${esc(wid)}">✏️ 编辑资料</button>
+      <button class="btn star-btn ${inImp ? 'on' : ''}" type="button" data-action="modal-toggle-important" data-wid="${esc(wid)}">${uiIcon(inImp ? 'star-fill' : 'star', 14)} ${inImp ? '已在重要本' : '加入重要本'}</button>
+      <button class="btn btn-soft" type="button" data-action="add-to-cluster" data-wid="${esc(wid)}">${uiIcon('layers', 14)} 加入对比组</button>
+      <button class="btn" type="button" data-action="edit-word" data-wid="${esc(wid)}">${uiIcon('edit', 14)} 编辑资料</button>
     </div>
   `, { size: 'lg' });
 }
@@ -6339,8 +6398,8 @@ function openEditWordModal(wid, rerender) {
 
   const ov = modal(`
     <div class="modal-head">
-      <h3>✏️ 编辑单词：${esc(w.headword)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3 class="inline-meta">${uiIcon('edit', 16)} 编辑单词：${esc(w.headword)}</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <p class="muted small" style="margin-top:0">修改会安全保存在你的个人覆盖层中，不会破坏原始词库，且支持云同步。</p>
@@ -6454,7 +6513,7 @@ function getActiveQuiz() {
 
 function starBtn(w) {
   const on = !!(getState().important.words && getState().important.words[w.id]);
-  return `<button class="star-btn ${on ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="${on ? '移出重要单词本' : '加入重要单词本'}">${on ? '★' : '☆'}</button>`;
+  return `<button class="star-btn ${on ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="${on ? '移出重要单词本' : '加入重要单词本'}" aria-label="${on ? '移出重要单词本' : '加入重要单词本'}">${uiIcon(on ? 'star-fill' : 'star', 15)}</button>`;
 }
 function renderTest(params = {}) {
   if (params.mode === 'quiz' && quiz) return renderQuiz();
@@ -6577,14 +6636,16 @@ function renderQuiz() {
   const qn = quiz.idx + 1;
   const total = quiz.words.length;
   const pct = Math.round((qn / total) * 100);
-  const modeTag = quiz.listen ? '🔊 听音写意' : (quiz.reverse ? '✍️ 中文写英文' : '👀 看词写意');
+  const modeTag = quiz.listen
+    ? `${uiIcon('headphones', 14)} 听音写意`
+    : (quiz.reverse ? `${uiIcon('edit', 14)} 中文写英文` : `${uiIcon('eye', 14)} 看词写意`);
 
   let html = `
     <div class="quiz-wrap">
       <div style="margin-bottom:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap" class="muted small">
-          <span>${modeTag} · ${esc(quiz.scope.scopeLabel || '')}</span>
-          <span>第 <b>${qn}</b> / ${total} 题 · 对 <b style="color:var(--green-text)">${quiz.correct}</b> · 错 <b style="color:var(--red-text)">${quiz.wrong}</b></span>
+          <span class="inline-meta">${modeTag} · ${esc(quiz.scope.scopeLabel || '')}</span>
+          <span class="tabular">第 <b>${qn}</b> / ${total} 题 · 对 <b style="color:var(--green-text)">${quiz.correct}</b> · 错 <b style="color:var(--red-text)">${quiz.wrong}</b></span>
         </div>
         <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
       </div>
@@ -6596,7 +6657,7 @@ function renderQuiz() {
     html += `
       <div class="quiz-listen-hero">
         <div class="listen-word-hidden">听标准发音，写出中文意思</div>
-        <button class="listen-play-btn" type="button" data-action="speak-current">🔊 重听发音 (Alt+R)</button>
+        <button class="listen-play-btn" type="button" data-action="speak-current">${uiIcon('volume', 17)} 重听发音 (Alt+R)</button>
         <div class="muted small" style="margin-top:10px">新题自动播报，可随时重听</div>
       </div>
     `;
@@ -6616,7 +6677,7 @@ function renderQuiz() {
           ${quiz.showPhonetic && w.phonetic ? `<div class="phonetic">${esc(w.phonetic)}</div>` : ''}
           ${posBadge(w.pos)}${starBtn(w)}${speakBtn(w.id)}
         </div>
-        ${w.aliases && w.aliases.length ? `<div class="quiz-note">📝 全称 / 别名：${esc(w.aliases.join('；'))}</div>` : ''}
+        ${w.aliases && w.aliases.length ? `<div class="quiz-note">${uiIcon('file-text', 13)} 全称 / 别名：${esc(w.aliases.join('；'))}</div>` : ''}
       `;
     }
   } else {
@@ -6711,7 +6772,7 @@ function renderQuiz() {
     html += `
       <div class="btn-row">
         <button class="btn btn-sm star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}">
-          ${inImp ? '★ 已在重要单词本' : '☆ 加入重要单词本'}
+          ${uiIcon(inImp ? 'star-fill' : 'star', 14)} ${inImp ? '已在重要单词本' : '加入重要单词本'}
         </button>
         <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(w.id)}">查看完整详情</button>
       </div>
@@ -6719,19 +6780,19 @@ function renderQuiz() {
 
     if (!ok) {
       if (w.collocations && w.collocations.length) {
-        html += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
+        html += `<div class="detail-block"><div class="detail-label">${uiIcon('link', 13)} 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
       }
       if (w.tips && w.tips.length) {
-        html += `<div class="detail-block"><div class="detail-label">💡 助记提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+        html += `<div class="detail-block"><div class="detail-label">${uiIcon('lightbulb', 13)} 助记提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
       }
     }
 
     html += `
       <div class="btn-row" style="margin-top:18px">
-        ${quiz.idx > 0 ? '<button class="btn" type="button" data-action="prev-question">← 上一题</button>' : ''}
+        ${quiz.idx > 0 ? `<button class="btn" type="button" data-action="prev-question">${uiIcon('arrow-left', 14)} 上一题</button>` : ''}
         ${quiz.idx < total - 1
-          ? '<button class="btn btn-primary btn-lg" type="button" data-action="next-question">下一题 (Enter) →</button>'
-          : '<button class="btn btn-primary btn-lg" type="button" data-action="finish-test">查看测试结果 🎉</button>'}
+          ? `<button class="btn btn-primary btn-lg" type="button" data-action="next-question">下一题 (Enter) ${uiIcon('arrow-right', 15)}</button>`
+          : `<button class="btn btn-primary btn-lg" type="button" data-action="finish-test">查看测试结果 ${uiIcon('award', 16)}</button>`}
       </div>
     `;
   }
@@ -6746,14 +6807,14 @@ function renderResult() {
   const wrongItems = quiz.results.filter((r) => r && !r.correct);
 
   return `
-    <div class="page-head"><h1>🎉 测试报告</h1></div>
+    <div class="page-head"><h1>${uiIcon('award', 22)} 测试报告</h1></div>
     <div class="card result-hero">
       <div class="result-score">${acc}%</div>
       <div class="result-line">答对 <b>${quiz.correct}</b> / ${total} · 答错 <b>${quiz.wrong}</b> 词</div>
       ${quiz.resultBookName ? `<div class="result-line muted small">错词已实时沉淀到「${esc(quiz.resultBookName)}」并安排艾宾浩斯复习</div>` : ''}
       <div class="btn-row center" style="margin-top:18px">
-        <button class="btn btn-primary" type="button" data-action="open-checkin" data-idx="0">📸 生成今日打卡海报</button>
-        <button class="btn" type="button" data-action="nav" data-to="errors">📕 查看错题本</button>
+        <button class="btn btn-primary" type="button" data-action="open-checkin" data-idx="0">${uiIcon('camera', 15)} 生成今日打卡海报</button>
+        <button class="btn" type="button" data-action="nav" data-to="errors">${uiIcon('rotate-ccw', 14)} 查看错题本</button>
         <button class="btn" type="button" data-action="nav" data-to="test">再测一轮</button>
       </div>
     </div>
@@ -6761,7 +6822,7 @@ function renderResult() {
     ${wrongItems.length ? `
       <div class="section-title">
         <h2>错词速览（${wrongItems.length}）</h2>
-        <button class="btn btn-sm btn-primary" type="button" data-action="retest-wrong">🔁 立刻重测这 ${wrongItems.length} 词</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="retest-wrong">${uiIcon('repeat', 14)} 立刻重测这 ${wrongItems.length} 词</button>
       </div>
       <div class="word-list">
         ${wrongItems.map((r) => {
@@ -6779,7 +6840,7 @@ function renderResult() {
           `;
         }).join('')}
       </div>
-    ` : '<div class="card empty-state" style="margin-top:16px">全部答对，完美通关！🎉</div>'}
+    ` : `<div class="card empty-state" style="margin-top:16px">${uiIcon('check-circle', 18)} 全部答对，完美通关！</div>`}
   `;
 }
 
@@ -7047,7 +7108,7 @@ function startConfiguredTest(preset, onNavigate) {
     buildQuiz(list, scope, onNavigate);
   } else if (preset === 'srs') {
     const words = getDueReviewWords(count === 'all' ? 60 : parseInt(count, 10));
-    if (!words.length) { toast('今天没有到期的遗忘复习词 🎉', 'success'); return; }
+    if (!words.length) { toast('今天没有到期的遗忘复习词', 'success'); return; }
     buildQuiz(words, {
       preset: 'srs', shuffle: shuffleOn, count, showPhonetic,
       scopeLabel: `艾宾浩斯到期复习（${words.length}词）`
@@ -7249,7 +7310,7 @@ function launchErrorBookQuiz(ebId, onNavigate) {
   const eb = getErrorBook(ebId);
   if (!eb) return;
   const words = getErrorBookWords(eb, true);
-  if (!words.length) { toast('这个错题本已全部攻克 🎉', 'success'); return; }
+  if (!words.length) { toast('这个错题本已全部攻克', 'success'); return; }
   const bk = getBook(eb.bookId);
   buildQuiz(words, {
     preset: 'error',
@@ -7283,7 +7344,7 @@ function launchErrorBookUnitQuiz(ebId, unitName, onNavigate) {
 }
 function launchSrsDueQuiz(onNavigate) {
   const words = getDueReviewWords(40);
-  if (!words.length) { toast('今天暂时没有到期的艾宾浩斯复习词 🎉', 'success'); return; }
+  if (!words.length) { toast('今天暂时没有到期的艾宾浩斯复习词', 'success'); return; }
   buildQuiz(words, {
     preset: 'srs',
     shuffle: true,
@@ -7373,6 +7434,9 @@ function renderErrors() {
     }
 
     const counts = getErrorBookCounts(eb);
+    const pPct = counts.total ? (counts.pending / counts.total) * 100 : 0;
+    const cPct = counts.total ? (counts.consolidating / counts.total) * 100 : 0;
+    const mPct = counts.total ? (counts.mastered / counts.total) * 100 : 0;
     const unitCounts = {};
     Object.keys(eb.words).forEach((wid) => {
       const w = getWord(wid);
@@ -7388,10 +7452,15 @@ function renderErrors() {
           <div>
             <span class="eb-name">${esc(eb.name)}</span>
             <div class="eb-counts">
-              <span class="tag tag-red">待复习 ${counts.pending}</span>
-              <span class="tag tag-amber">巩固中 ${counts.consolidating}</span>
-              <span class="tag tag-green">已攻克 ${counts.mastered}</span>
+              <span class="tag tag-red">${uiIcon('clock', 11)} 待复习 ${counts.pending}</span>
+              <span class="tag tag-amber">${uiIcon('refresh', 11)} 巩固中 ${counts.consolidating}</span>
+              <span class="tag tag-green">${uiIcon('check', 11)} 已攻克 ${counts.mastered}</span>
               <span class="muted small">共 ${counts.total} 词${unitNames.length ? ` · ${unitNames.length} 个单元` : ''}</span>
+            </div>
+            <div class="eb-stage-bar" role="img" aria-label="待复习 ${counts.pending}，巩固中 ${counts.consolidating}，已攻克 ${counts.mastered}">
+              <span class="eb-seg-pending" style="width:${pPct.toFixed(1)}%"></span>
+              <span class="eb-seg-consolidating" style="width:${cPct.toFixed(1)}%"></span>
+              <span class="eb-seg-mastered" style="width:${mPct.toFixed(1)}%"></span>
             </div>
             ${unitNames.length ? `
               <div class="chips" style="margin-top:8px">
@@ -7406,7 +7475,7 @@ function renderErrors() {
           <div class="eb-actions">
             ${counts.active
               ? `<button class="btn btn-sm btn-primary" type="button" data-action="test-errorbook" data-eb="${esc(eb.id)}">复习待巩固 (${counts.active})</button>`
-              : '<span class="mastered-all">已全部彻底攻克 ✓</span>'}
+              : `<span class="mastered-all">${uiIcon('check-circle', 14)} 已全部彻底攻克</span>`}
             <button class="btn btn-sm" type="button" data-action="view-errorbook" data-eb="${esc(eb.id)}">查看错词</button>
             <button class="btn btn-sm btn-danger" type="button" data-action="clear-errorbook" data-eb="${esc(eb.id)}">清空</button>
           </div>
@@ -7483,8 +7552,14 @@ function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active') {
       if (!w) return '';
       const e = eb.words[wid];
       const un = widUnit.get(wid) || '';
+      const streak = e.mastered ? target : Math.min(target, e.correctStreak || 0);
+      const dots = Array.from({ length: target }, (_, i) => {
+        const cls = e.mastered ? 'filled-green' : (i < streak ? 'filled-amber' : '');
+        return `<span class="streak-dot ${cls}" aria-hidden="true"></span>`;
+      }).join('');
+      const streakDotsHtml = `<span class="streak-dots" title="巩固进度 ${streak}/${target}">${dots}</span>`;
       const statusBadge = e.mastered
-        ? '<span class="tag tag-green">已攻克</span>'
+        ? `<span class="tag tag-green">${uiIcon('check', 11)} 已攻克</span>`
         : ((e.correctStreak || 0) > 0
           ? `<span class="tag tag-amber">巩固 ${e.correctStreak}/${target}</span>`
           : `<span class="tag tag-red">错 ${e.wrongCount} 次</span>`);
@@ -7497,6 +7572,7 @@ function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active') {
             <span class="word-mean">${meaningPreview(w)}</span>
           </div>
           <div class="word-row-side">
+            ${streakDotsHtml}
             ${statusBadge}
             ${e.mastered
               ? `<button class="btn btn-xs" type="button" data-action="reopen-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}" data-unit="${esc(unitFilter)}" data-status="${esc(statusFilter)}">重练</button>`
@@ -7512,7 +7588,7 @@ function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active') {
   modal(`
     <div class="modal-head">
       <h3>${esc(eb.name)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });
@@ -7536,7 +7612,7 @@ function openFrequentModal() {
             <div class="word-row-side">
               <span class="tag tag-red">错 ${e.wrongCount} 次</span>
               ${speakBtn(w.id)}
-              <button class="icon-btn" type="button" title="移出" data-action="remove-frequent" data-wid="${esc(w.id)}">🗑</button>
+              <button class="icon-btn icon-btn-sm" type="button" title="移出" aria-label="移出" data-action="remove-frequent" data-wid="${esc(w.id)}">${uiIcon('trash', 14)}</button>
             </div>
           </div>
         `;
@@ -7544,8 +7620,8 @@ function openFrequentModal() {
 
   modal(`
     <div class="modal-head">
-      <h3>🔥 经常错词本（${ids.length}）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('flame', 15)} 经常错词本（${ids.length}）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });
@@ -7567,7 +7643,7 @@ function openImportantModal() {
             </div>
             <div class="word-row-side">
               ${speakBtn(w.id)}
-              <button class="icon-btn" type="button" title="移出重要单词本" data-action="remove-important" data-wid="${esc(w.id)}">🗑</button>
+              <button class="icon-btn icon-btn-sm" type="button" title="移出重要单词本" aria-label="移出重要单词本" data-action="remove-important" data-wid="${esc(w.id)}">${uiIcon('trash', 14)}</button>
             </div>
           </div>
         `;
@@ -7575,8 +7651,8 @@ function openImportantModal() {
 
   modal(`
     <div class="modal-head">
-      <h3>⭐ 重要单词本（${ids.length}）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('star-fill', 15)} 重要单词本（${ids.length}）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });
@@ -7665,7 +7741,7 @@ function wordPhoto(en, emoji) {
 
 function starBtn(w) {
   const on = !!getSceneState().important.words[w.id];
-  return `<button class="btn btn-sm star-btn ${on ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${on ? '★ 已在重要本' : '☆ 加入重要本'}</button>`;
+  return `<button class="btn btn-sm star-btn ${on ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${uiIcon(on ? 'star-fill' : 'star', 14)} ${on ? '已在重要本' : '加入重要本'}</button>`;
 }
 function renderScene() {
   switch (viewState.sub) {
@@ -7756,7 +7832,7 @@ function renderLearn() {
             <button class="seg-btn ${mode === 'browse' ? 'active' : ''}" type="button" data-scene-action="mode" data-scene="${esc(sceneId)}" data-mode="browse">列表浏览</button>
             <button class="seg-btn ${mode === 'card' ? 'active' : ''}" type="button" data-scene-action="mode" data-scene="${esc(sceneId)}" data-mode="card">卡片看图</button>
           </div>
-          <button class="btn btn-sm btn-primary" type="button" data-scene-action="test" data-scene="${esc(sceneId)}">🖼️ 测试本场景</button>
+          <button class="btn btn-sm btn-primary" type="button" data-scene-action="test" data-scene="${esc(sceneId)}">${uiIcon('edit', 14)} 测试本场景</button>
         </div>
       </div>
       <div class="scene-banner">${scenePhoto(sc.photo, sc.icon)}</div>
@@ -7785,7 +7861,7 @@ function renderLearn() {
               <div>${posBadge(w.pos)}</div>
               <div style="font-size:18px;font-weight:700;margin:6px 0">${esc(w.zh)}</div>
               <div class="btn-row center">
-                <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊 朗读发音</button>
+                <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">${uiIcon('volume', 14)} 朗读发音</button>
                 ${starBtn(w)}
               </div>
             </div>
@@ -7827,9 +7903,9 @@ function renderLearn() {
             </div>
             <div class="word-row-side">
               ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
-              <button class="star-btn ${imp ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${imp ? '★' : '☆'}</button>
-              <button class="icon-btn" type="button" data-scene-action="toggle-mastered" data-wid="${esc(w.id)}" title="标记掌握">${mastered ? '✅' : '☑️'}</button>
-              <button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button>
+              <button class="star-btn ${imp ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}" aria-label="${imp ? '移出重要本' : '加入重要本'}">${uiIcon(imp ? 'star-fill' : 'star', 15)}</button>
+              <button class="icon-btn icon-btn-sm ${mastered ? 'btn-mastered-on' : ''}" type="button" data-scene-action="toggle-mastered" data-wid="${esc(w.id)}" title="标记掌握" aria-label="标记掌握">${uiIcon(mastered ? 'check-square' : 'square', 15)}</button>
+              <button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读发音">${uiIcon('volume', 15)}</button>
             </div>
           </div>
         `;
@@ -7844,7 +7920,7 @@ function renderTestSetup() {
   return `
     <div class="page-head">
       <div class="page-head-row">
-        <h1>🖼️ 看图认词 · 测试</h1>
+        <h1>${uiIcon('image', 20)} 看图认词 · 测试</h1>
         <button class="btn btn-sm" type="button" data-scene-action="home">← 返回场景</button>
       </div>
       <p class="muted">看图片写英文单词（5字母以上容忍1字母小拼写误差），支持「接受我的答案」记录同义拼写。</p>
@@ -7878,7 +7954,7 @@ function renderQuiz() {
     <div class="quiz-wrap">
       <div style="margin-bottom:12px">
         <div class="muted small" style="display:flex;justify-content:space-between">
-          <span>🖼️ 看图认词 · ${esc(quiz.scope.scopeLabel || '')}</span>
+          <span class="inline-meta">${uiIcon('image', 13)} 看图认词 · ${esc(quiz.scope.scopeLabel || '')}</span>
           <span>第 ${qn} / ${total} 题 · 对 ${quiz.correct} · 错 ${quiz.wrong}</span>
         </div>
         <div class="progress"><div class="progress-bar" style="width:${Math.round((qn / total) * 100)}%"></div></div>
@@ -7891,7 +7967,7 @@ function renderQuiz() {
           <input id="sceneQuizInput" class="input quiz-input" placeholder="看图写出英文单词，回车提交" autocomplete="off" spellcheck="false">
           <div class="btn-row">
             ${quiz.idx > 0 ? '<button class="btn" type="button" data-scene-action="prev">← 上一题</button>' : ''}
-            <button class="btn" type="button" data-scene-action="hint">💡 提示</button>
+            <button class="btn" type="button" data-scene-action="hint">${uiIcon('lightbulb', 14)} 提示</button>
             <button class="btn btn-primary btn-lg" type="button" data-scene-action="submit">提交答案</button>
           </div>
         ` : `
@@ -7910,14 +7986,14 @@ function renderQuiz() {
             </div>
           ` : ''}
           <div class="btn-row">
-            <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊 发音</button>
+            <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">${uiIcon('volume', 14)} 发音</button>
             ${starBtn(w)}
           </div>
           <div class="btn-row" style="margin-top:16px">
-            ${quiz.idx > 0 ? '<button class="btn" type="button" data-scene-action="prev">← 上一题</button>' : ''}
+            ${quiz.idx > 0 ? `<button class="btn" type="button" data-scene-action="prev">${uiIcon('arrow-left', 14)} 上一题</button>` : ''}
             ${quiz.idx < total - 1
-              ? '<button class="btn btn-primary btn-lg" type="button" data-scene-action="next">下一题 (Enter) →</button>'
-              : '<button class="btn btn-primary btn-lg" type="button" data-scene-action="finish">查看结果 🎉</button>'}
+              ? `<button class="btn btn-primary btn-lg" type="button" data-scene-action="next">下一题 (Enter) ${uiIcon('arrow-right', 15)}</button>`
+              : `<button class="btn btn-primary btn-lg" type="button" data-scene-action="finish">查看结果 ${uiIcon('award', 15)}</button>`}
           </div>
         `}
       </div>
@@ -7931,14 +8007,14 @@ function renderResult() {
   const acc = total ? Math.round((quiz.correct / total) * 100) : 0;
   const wrongItems = quiz.results.filter((r) => r && !r.correct);
   return `
-    <div class="page-head"><h1>🎉 看图测试结果</h1></div>
+    <div class="page-head"><h1>${uiIcon('award', 22)} 看图测试结果</h1></div>
     <div class="card result-hero">
       <div class="result-score">${acc}%</div>
       <div class="result-line">答对 <b>${quiz.correct}</b> / ${total} · 答错 <b>${quiz.wrong}</b> 词</div>
       <div class="result-line muted small">错词已自动加入「${esc(quiz.resultBookName)}」</div>
       <div class="btn-row center" style="margin-top:16px">
-        ${wrongItems.length ? `<button class="btn btn-primary" type="button" data-scene-action="retest-wrong">🔁 重测这 ${wrongItems.length} 词</button>` : ''}
-        <button class="btn" type="button" data-scene-action="goto-errors">📕 场景错题本</button>
+        ${wrongItems.length ? `<button class="btn btn-primary" type="button" data-scene-action="retest-wrong">${uiIcon('repeat', 14)} 重测这 ${wrongItems.length} 词</button>` : ''}
+        <button class="btn" type="button" data-scene-action="goto-errors">${uiIcon('rotate-ccw', 14)} 场景错题本</button>
         <button class="btn" type="button" data-scene-action="home">返回场景</button>
       </div>
     </div>
@@ -7947,7 +8023,7 @@ function renderResult() {
       <div class="word-list">${wrongItems.map((r) => {
         const w = getSceneWord(r.wid);
         if (!w) return '';
-        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button></div></div>`;
+        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读">${uiIcon('volume', 15)}</button></div></div>`;
       }).join('')}</div>
     ` : ''}
   `;
@@ -7960,14 +8036,14 @@ function renderErrors() {
   let html = `
     <div class="page-head">
       <div class="page-head-row">
-        <h1>📕 生活场景错题本</h1>
-        <button class="btn btn-sm" type="button" data-scene-action="home">← 返回场景</button>
+        <h1>${uiIcon('rotate-ccw', 20)} 生活场景错题本</h1>
+        <button class="btn btn-sm" type="button" data-scene-action="home">${uiIcon('arrow-left', 14)} 返回场景</button>
       </div>
       <p class="muted">重测仅抽待复习词，答对自动标记已攻克。</p>
     </div>
     <div class="book-grid">
-      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">⭐ 场景重要本（${impCount}）</span></div><div class="eb-actions">${impCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-important">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-important">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
-      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">🔥 场景常错本（${freqCount}）</span></div><div class="eb-actions">${freqCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-frequent">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-frequent">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
+      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">${uiIcon('star-fill', 15)} 场景重要本（${impCount}）</span></div><div class="eb-actions">${impCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-important">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-important">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
+      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">${uiIcon('flame', 15)} 场景常错本（${freqCount}）</span></div><div class="eb-actions">${freqCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-frequent">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-frequent">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
     </div>
   `;
 
@@ -7991,7 +8067,7 @@ function renderErrors() {
               </div>
             </div>
             <div class="eb-actions">
-              ${c.pending ? `<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-eb" data-eb="${esc(eb.id)}">复习待巩固</button>` : '<span class="mastered-all">🎉 已攻克</span>'}
+              ${c.pending ? `<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-eb" data-eb="${esc(eb.id)}">复习待巩固</button>` : `<span class="mastered-all">${uiIcon('check-circle', 14)} 已攻克</span>`}
               <button class="btn btn-sm" type="button" data-scene-action="view-eb" data-eb="${esc(eb.id)}">单词</button>
               <button class="btn btn-sm btn-danger" type="button" data-scene-action="clear-eb" data-eb="${esc(eb.id)}">清空</button>
             </div>
@@ -8005,7 +8081,7 @@ function renderErrors() {
   });
 
   if (!st.errorBooks.some((e) => e.words && Object.keys(e.words).length > 0)) {
-    html += '<div class="card empty-state" style="margin-top:16px">各场景目前还没有错题 🎉</div>';
+    html += `<div class="card empty-state" style="margin-top:16px">${uiIcon('check-circle', 16)} 各场景目前还没有错题</div>`;
   }
   return html;
 }
@@ -8188,7 +8264,7 @@ function submitSceneQuiz(rerender) {
 
 function openSceneListModal(title, words, mode, ebId) {
   modal(`
-    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-action="modal-close">✕</button></div>
+    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button></div>
     <div class="modal-body">
       ${!words.length ? '<p class="muted">暂无单词。</p>' : `<div class="word-list">${words.map((w) => {
         const rm = mode === 'eb'
@@ -8196,7 +8272,7 @@ function openSceneListModal(title, words, mode, ebId) {
           : (mode === 'imp'
             ? `<button class="btn btn-xs btn-danger" type="button" data-scene-action="rm-imp" data-wid="${esc(w.id)}">移除</button>`
             : `<button class="btn btn-xs btn-danger" type="button" data-scene-action="rm-freq" data-wid="${esc(w.id)}">移除</button>`);
-        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button>${rm}</div></div>`;
+        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读">${uiIcon('volume', 15)}</button>${rm}</div></div>`;
       }).join('')}</div>`}
     </div>
   `, { size: 'lg' });
@@ -8222,14 +8298,14 @@ function handleSceneAction(el, rerender) {
       speak(el.dataset.en); break;
     case 'toggle-important': {
       const on = toggleSceneImportant(el.dataset.wid);
-      toast(on ? '已加入场景重要本 ⭐' : '已移出场景重要本');
+      toast(on ? '已加入场景重要本' : '已移出场景重要本');
       rerender();
       break;
     }
     case 'toggle-mastered': {
       const on = !getSceneState().mastered[el.dataset.wid];
       markSceneMastered(el.dataset.wid, on);
-      toast(on ? '已标记掌握 ✅' : '已取消掌握');
+      toast(on ? '已标记掌握' : '已取消掌握');
       rerender();
       break;
     }
@@ -8347,7 +8423,7 @@ function handleSceneAction(el, rerender) {
       const eb = getSceneErrorBook(el.dataset.eb);
       if (!eb) return;
       const words = getSceneErrorWords(eb, true);
-      if (!words.length) { toast('已全部攻克 🎉', 'success'); return; }
+      if (!words.length) { toast('已全部攻克', 'success'); return; }
       startSceneQuiz(words, { preset: 'error', sceneId: eb.sceneId, kind: 'sub', parentEbId: eb.id, shuffle: true, count: 'all', scopeLabel: eb.name }, rerender);
       break;
     }
@@ -8360,8 +8436,8 @@ function handleSceneAction(el, rerender) {
       if (eb) openSceneListModal(eb.name, getSceneErrorWords(eb), 'eb', eb.id);
       break;
     }
-    case 'view-important': openSceneListModal('⭐ 场景重要本', getSceneImportantWords(), 'imp'); break;
-    case 'view-frequent': openSceneListModal('🔥 场景常错本', getSceneFrequentWords(), 'freq'); break;
+    case 'view-important': openSceneListModal('场景重要本', getSceneImportantWords(), 'imp'); break;
+    case 'view-frequent': openSceneListModal('场景常错本', getSceneFrequentWords(), 'freq'); break;
     case 'clear-eb':
       confirmBox('清空场景错题本', '确定清空这个场景错题本吗？', () => { clearSceneErrorBook(el.dataset.eb); toast('已清空'); rerender(); }, { yesText: '清空' });
       break;
@@ -8371,9 +8447,9 @@ function handleSceneAction(el, rerender) {
       rerender();
       break;
     case 'rm-imp':
-      removeSceneImportant(el.dataset.wid); openSceneListModal('⭐ 场景重要本', getSceneImportantWords(), 'imp'); rerender(); break;
+      removeSceneImportant(el.dataset.wid); openSceneListModal('场景重要本', getSceneImportantWords(), 'imp'); rerender(); break;
     case 'rm-freq':
-      removeSceneFrequent(el.dataset.wid); openSceneListModal('🔥 场景常错本', getSceneFrequentWords(), 'freq'); rerender(); break;
+      removeSceneFrequent(el.dataset.wid); openSceneListModal('场景常错本', getSceneFrequentWords(), 'freq'); rerender(); break;
   }
 }
 function handleSceneEnterKey(rerender) {
@@ -8678,7 +8754,7 @@ function renderCheckin() {
             </div>
             <div class="btn-row tight">
               <button class="btn btn-sm btn-primary" type="button" data-action="checkin-preview" data-idx="${i}">预览</button>
-              <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${i}">💾 PNG</button>
+              <button class="btn btn-sm" type="button" data-action="checkin-image" data-idx="${i}">${uiIcon('download', 13)} PNG</button>
             </div>
           </div>
         </div>
@@ -8711,7 +8787,7 @@ function renderCheckin() {
           </div>
         </div>
         <div class="btn-row">
-          <button class="btn btn-primary" type="button" data-action="checkin-manual">🖼️ 生成打卡海报</button>
+          <button class="btn btn-primary" type="button" data-action="checkin-manual">${uiIcon('image', 15)} 生成打卡海报</button>
         </div>
       </div>
     </details>
@@ -8735,8 +8811,8 @@ function openCheckinModal(idxOrObj) {
 
   const renderBody = () => `
     <div class="modal-head">
-      <h3>📸 打卡海报预览</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('camera', 16)} 打卡海报预览</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="seg" style="margin-bottom:14px">
@@ -8746,7 +8822,7 @@ function openCheckinModal(idxOrObj) {
       </div>
       <div id="posterPreviewSlot">${renderCheckinPreviewHtml(rec, themeId, streak)}</div>
       <div class="btn-row center" style="margin-top:16px">
-        <button class="btn btn-primary btn-lg" type="button" id="posterDownloadBtn">💾 保存高清 PNG</button>
+        <button class="btn btn-primary btn-lg" type="button" id="posterDownloadBtn">${uiIcon('download', 15)} 保存高清 PNG</button>
         <button class="btn" type="button" data-action="modal-close">关闭</button>
       </div>
       <p class="muted small center" style="margin-top:10px">提示：也可直接手机截图保存。</p>
@@ -8768,7 +8844,7 @@ function openCheckinModal(idxOrObj) {
     }
     if (e.target.closest('#posterDownloadBtn')) {
       saveCheckinPng(rec, themeId, streak)
-        .then(() => toast('高清打卡海报已保存 ⬇️', 'success'))
+        .then(() => toast('高清打卡海报已保存', 'success'))
         .catch((err) => toast(err.message, 'error'));
     }
   });
@@ -8779,7 +8855,7 @@ function downloadCheckinByIdx(idxOrObj) {
   const themeId = getState().settings.posterTheme || 'indigo';
   const streak = todayStats().streak;
   saveCheckinPng(rec, themeId, streak)
-    .then(() => toast('高清打卡海报已保存 ⬇️', 'success'))
+    .then(() => toast('高清打卡海报已保存', 'success'))
     .catch((err) => toast(err.message, 'error'));
 }
 
@@ -8813,34 +8889,22 @@ function renderSettings() {
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
   const env = getEnvFlags();
-  const curUi = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
-  const skins = [
-    { id: 'minimal', name: 'Apple 极简黑白', desc: '炭黑按键 · 细线分组列表 · 极致清爽', swatches: ['#f5f6f8', '#ffffff', '#111827'] },
-    { id: 'paper', name: '暖纸书卷护眼', desc: '温润米白纸底 · 衬线词头 · 墨绿点缀', swatches: ['#f8f5ee', '#fffefb', '#1f4e3d'] },
-    { id: 'classic', name: '经典靛蓝（原版）', desc: '保留原版渐变横幅与独立卡片风格', swatches: ['#f4f6fb', '#4f46e5', '#0d9488'] }
-  ];
 
   return `
     <div class="page-head">
       <h1>设置中心</h1>
-      <p class="muted">切换界面风格、配置离线 PWA、微软神经网络语音、判分规则与云同步。</p>
+      <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
-    <div class="section-title"><h2>${uiIcon('palette', 16)} 界面风格（随时一键切换 / 还原）</h2></div>
-    <div class="card form-card">
-      <div class="skin-grid">
-        ${skins.map((sk) => `
-          <button class="skin-card ${curUi === sk.id ? 'selected' : ''}" type="button" data-action="set-ui-style" data-style="${sk.id}">
-            <div class="skin-swatches">
-              ${sk.swatches.map((hex) => `<span class="skin-dot" style="background:${hex}"></span>`).join('')}
-            </div>
-            <div class="skin-name">${esc(sk.name)}${curUi === sk.id ? ' · 当前' : ''}</div>
-            <div class="muted small">${esc(sk.desc)}</div>
-          </button>
-        `).join('')}
+    <div class="section-title"><h2>${uiIcon('sun', 16)} 外观模式</h2></div>
+    <div class="card form-card appearance-card">
+      <div>
+        <div class="appearance-title">Apple Liquid Glass 液态玻璃</div>
+        <div class="muted small">全新 Apple Liquid Glass 晶透液态玻璃视觉体系 · 珠光晨雾与曜石极光昼夜自适应。</div>
       </div>
-      <div class="btn-row" style="margin-top:14px">
-        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(s.theme === 'dark' ? 'sun' : 'moon', 14)} ${s.theme === 'dark' ? '切换浅色外观' : '切换深色外观'}</button>
+      <div class="seg" role="group" aria-label="外观明暗模式">
+        <button class="seg-btn ${s.theme !== 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme="light">${uiIcon('sun', 14)} 浅色模式</button>
+        <button class="seg-btn ${s.theme === 'dark' ? 'active' : ''}" type="button" data-action="set-theme" data-theme="dark">${uiIcon('moon', 14)} 深色模式</button>
       </div>
     </div>
 
@@ -8848,13 +8912,13 @@ function renderSettings() {
     <div class="card form-card" id="pwaOfflineCard">
       ${env.isInsecureLan ? `
         <div class="quiz-note bad" style="margin-bottom:12px">
-          <div style="font-weight:800;margin-bottom:4px">⚠️ 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('alert-triangle', 14)} 当前是局域网临时地址（${esc(env.origin)}）——关电脑或离开家用 Wi-Fi 就会打不开！</div>
           <div class="small">手机 Chrome / 自带浏览器出于安全限制，也禁止对 <code>http://局域网IP</code> 开启离线缓存与桌面安装。要做到<b>没电脑、没 VPN 也随时能进</b>，请用手机系统浏览器打开永久离线网址并添加到手机桌面，再导入一次 <code>.vpack</code> 语音包即可。</div>
         </div>
       ` : ''}
       ${env.isWeChat ? `
         <div class="quiz-note bad" style="margin-bottom:12px">
-          <div style="font-weight:800;margin-bottom:4px">⚠️ 检测到微信内置浏览器</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('alert-triangle', 14)} 检测到微信内置浏览器</div>
           <div class="small">微信内无法安装到桌面，关闭后缓存也可能被回收。请点击右上角 <b>···</b> → 选择 <b>「在浏览器打开」</b>（Chrome / 手机自带浏览器），再点击下方一键缓存和安装。</div>
         </div>
       ` : ''}
@@ -8862,9 +8926,9 @@ function renderSettings() {
       <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
 
       <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>🔄 一键补齐并验证离线缓存</button>
-        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>📲 安装到手机桌面</button>
-        <button class="btn btn-sm" type="button" data-action="copy-perm-url">📋 复制永久离线网址</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('refresh', 14)} 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('smartphone', 14)} 安装到手机桌面</button>
+        <button class="btn btn-sm" type="button" data-action="copy-perm-url">${uiIcon('copy', 14)} 复制永久离线网址</button>
       </div>
       <div class="muted small" id="pwaActionProg">
         永久免 VPN 离线网址：<code>${esc(PERM_PWA_URL)}</code>（安卓首次联网打开一次并缓存完成后，关掉电脑、开飞行模式都能像本地 App 一样秒开；<code>.vpack</code> 语音包需在该永久网址下导入一次）。
@@ -8882,7 +8946,7 @@ function renderSettings() {
               : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。'}
           </div>
         </div>
-        <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">▶ 试听当前标准音色</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">${uiIcon('play', 13)} 试听当前标准音色</button>
       </div>
 
       <div class="form-group">
@@ -8944,8 +9008,8 @@ function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
-        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">📦 导入离线语音包 (.vpack)</button>
-        <button class="btn btn-xs" type="button" data-action="clear-audio-cache">🧹 清理语音缓存</button>
+        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">${uiIcon('package', 13)} 导入离线语音包 (.vpack)</button>
+        <button class="btn btn-xs" type="button" data-action="clear-audio-cache">${uiIcon('trash', 13)} 清理语音缓存</button>
       </div>
       <div class="muted small" id="vpackImportProg" style="margin-top:6px">
         零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
@@ -8953,12 +9017,12 @@ function renderSettings() {
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
         <div class="quiz-note ok" style="margin-top:14px">
-          <div style="font-weight:800;margin-bottom:4px">🏠 家里同 Wi-Fi 临时直连（需电脑开机）</div>
+          <div class="inline-meta" style="font-weight:750;margin-bottom:4px">${uiIcon('wifi', 14)} 家里同 Wi-Fi 临时直连（需电脑开机）</div>
           <div class="small" style="margin-bottom:8px">适合在家连着同一个 Wi-Fi 时临时同步本机最新语音缓存；出门或关电脑后请改用上方 <b>永久离线网址</b>（<code>${esc(PERM_PWA_URL)}</code>）：</div>
           ${vStatus.lanUrls.map((u) => `
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px">
               <code>${esc(u)}</code>
-              <button class="btn btn-xs btn-primary" type="button" data-action="copy-lan-url" data-url="${esc(u)}">📋 复制链接</button>
+              <button class="btn btn-xs btn-primary" type="button" data-action="copy-lan-url" data-url="${esc(u)}">${uiIcon('copy', 12)} 复制链接</button>
             </div>
           `).join('')}
           <div class="muted small" style="margin-top:6px">提示：如手机首次打不开，请在 Windows 防火墙中允许 Python 或放行该端口。</div>
@@ -9019,16 +9083,16 @@ function renderSettings() {
         <label class="check"><input type="checkbox" id="clAuto" ${getAutoSync() ? 'checked' : ''}> 开启自动同步（打开页面 &amp; 学习变更时自动智能合并）</label>
       </div>
       <div class="btn-row">
-        <button class="btn btn-primary" type="button" data-action="cloud-sync-now">🔄 智能双向合并同步</button>
-        <button class="btn" type="button" data-action="cloud-push">⬆️ 强制上传本机</button>
-        <button class="btn" type="button" data-action="cloud-pull">⬇️ 下载并合并到本机</button>
+        <button class="btn btn-primary" type="button" data-action="cloud-sync-now">${uiIcon('refresh', 14)} 智能双向合并同步</button>
+        <button class="btn" type="button" data-action="cloud-push">${uiIcon('upload', 14)} 强制上传本机</button>
+        <button class="btn" type="button" data-action="cloud-pull">${uiIcon('download', 14)} 下载并合并到本机</button>
       </div>
       <p class="muted small" id="cloudStatus" style="margin-top:10px">
-        ${pass ? '同步口令已就绪 ✓' : '未设置同步口令。'}
+        ${pass ? '同步口令已就绪' : '未设置同步口令。'}
       </p>
 
       <div class="form-group" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-        <label>🌐 自定义云端域名（选填：绑自己域名实现 4G/5G 全免 VPN）</label>
+        <label class="inline-meta">${uiIcon('globe', 14)} 自定义云端域名（选填：绑自己域名实现 4G/5G 全免 VPN）</label>
         <div class="btn-row tight">
           <input class="input" style="flex:1" id="clOrigin" type="url" value="${esc(s.cloudOrigin || '')}" placeholder="默认 https://vocab-helper-blond.vercel.app">
           <button class="btn" type="button" data-action="cloud-save-origin">保存域名</button>
@@ -9040,12 +9104,11 @@ function renderSettings() {
     <div class="section-title"><h2>${uiIcon('download', 16)} 数据备份与重置</h2></div>
     <div class="card form-card">
       <div class="btn-row tight" style="margin-bottom:14px">
-        <button class="btn" type="button" data-action="toggle-theme">${s.theme === 'dark' ? '☀️ 切换浅色模式' : '🌙 切换深色模式'}</button>
-        <button class="btn" type="button" data-action="export-data">⬇️ 导出全量备份（含看图）</button>
-        <button class="btn" type="button" data-action="import-data">⬆️ 导入备份（兼容旧版 v68）</button>
+        <button class="btn" type="button" data-action="export-data">${uiIcon('download', 14)} 导出全量备份（含看图）</button>
+        <button class="btn" type="button" data-action="import-data">${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）</button>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:12px">
-        <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">🗑 清空全部学习进度</button>
+        <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">${uiIcon('trash', 14)} 清空全部学习进度</button>
       </div>
     </div>
   `;
@@ -9056,8 +9119,8 @@ function formatPwaStatusHtml(r) {
     return `<span class="tag">当前环境不支持离线 PWA</span> <span class="muted">请改用 HTTPS 永久网址在手机浏览器打开</span>`;
   }
   const coreTag = r.ready
-    ? `<span class="tag tag-green">✅ 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
-    : `<span class="tag tag-blue">⏳ 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
+    ? `<span class="tag tag-green">${uiIcon('check-circle', 12)} 整站核心已完整离线缓存 (${r.cachedCore}/${r.totalCore})</span>`
+    : `<span class="tag tag-blue">${uiIcon('clock', 12)} 核心缓存进度 ${r.cachedCore}/${r.totalCore}</span>`;
   const optText = `配图与图标 ${r.cachedOptional}/${r.totalOptional}`;
   const persistText = r.persisted ? '持久化防清理：已锁定 ✓' : '持久化防清理：点左侧按钮可申请';
   const appText = r.isStandalone ? '已作为桌面 App 打开 ✓' : (r.canPromptInstall ? '可直接一键安装到桌面' : '可在浏览器菜单点「添加到主屏幕」');
@@ -9089,7 +9152,7 @@ function afterSettingsRender(rerender) {
   bind('setErrorMasterStreak', 'change', (el) => { setSettings({ errorMasterStreak: parseInt(el.value, 10) || 2 }); toast('错词攻克条件已更新', 'success'); });
   bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
   bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
-  bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步 ☁️' : '已关闭自动同步'); });
+  bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步' : '已关闭自动同步'); });
 
   getClientAudioCacheCount().then((cnt) => {
     const info = document.getElementById('audioCacheInfo');
@@ -9106,7 +9169,7 @@ function handleSettingsAction(action, el, rerender) {
     case 'copy-perm-url': {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(PERM_PWA_URL)
-          .then(() => toast('永久离线网址已复制 📋，请在手机系统浏览器打开', 'success', 3800))
+          .then(() => toast('永久离线网址已复制，请在手机系统浏览器打开', 'success', 3800))
           .catch(() => toast(`请复制网址：${PERM_PWA_URL}`));
       } else {
         toast(`请复制网址：${PERM_PWA_URL}`);
@@ -9125,10 +9188,10 @@ function handleSettingsAction(action, el, rerender) {
         if (box) box.innerHTML = formatPwaStatusHtml(res.readiness);
         const elP = document.getElementById('pwaActionProg');
         const msg = res.readiness.ready
-          ? `✅ 已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
+          ? `已完成离线校验（核心 ${res.readiness.cachedCore}/${res.readiness.totalCore}、配图 ${res.readiness.cachedOptional}/${res.readiness.totalOptional}），断网/关电脑均可正常进入！`
           : `缓存完成 ${res.done}/${res.total}（失败 ${res.failed}），请刷新页面后再试一次。`;
         if (elP) elP.textContent = msg;
-        toast(res.readiness.ready ? '整站已完全离线缓存 ✅' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
+        toast(res.readiness.ready ? '整站已完全离线缓存' : '部分资源缓存未完成', res.readiness.ready ? 'success' : 'error', 4200);
       }).catch((e) => {
         const elP = document.getElementById('pwaActionProg');
         if (elP) elP.textContent = `离线缓存失败：${e.message}`;
@@ -9139,7 +9202,7 @@ function handleSettingsAction(action, el, rerender) {
     case 'pwa-install': {
       promptPwaInstall().then((res) => {
         if (res.supported && res.outcome === 'accepted') {
-          toast('已添加到手机桌面 🎉，以后直接点桌面图标免电脑秒开！', 'success', 4500);
+          toast('已添加到手机桌面，以后直接点桌面图标免电脑秒开', 'success', 4500);
           rerender();
         } else if (res.supported) {
           toast('已取消桌面安装');
@@ -9197,7 +9260,7 @@ function handleSettingsAction(action, el, rerender) {
             if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
             else setSettings({ voiceId: res.voice });
           }
-          toast(`✅ 已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听！`, 'success', 4500);
+          toast(`已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听`, 'success', 4500);
           rerender();
         }).catch((e) => {
           const elProg = document.getElementById('vpackImportProg');
@@ -9213,7 +9276,7 @@ function handleSettingsAction(action, el, rerender) {
       if (!url) return true;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(url)
-          .then(() => toast('手机直连网址已复制 📋', 'success'))
+          .then(() => toast('手机直连网址已复制', 'success'))
           .catch(() => toast(`请手动复制：${url}`));
       } else {
         toast(`手机打开：${url}`);
@@ -9244,9 +9307,9 @@ function handleSettingsAction(action, el, rerender) {
     case 'cloud-sync-now': {
       toast('正在智能合并同步…');
       cloudSync().then((res) => {
-        if (res === 'pulled') toast('已合并云端最新进度 ☁️', 'success');
-        else if (res === 'merged-pushed') toast('已双向合并并上传到云端 ☁️', 'success');
-        else if (res === 'pushed') toast('已上传进度到云端 ☁️', 'success');
+        if (res === 'pulled') toast('已合并云端最新进度', 'success');
+        else if (res === 'merged-pushed') toast('已双向合并并上传到云端', 'success');
+        else if (res === 'pushed') toast('已上传进度到云端', 'success');
         else if (res === 'noop') toast('云端暂无进度：请先在有进度的设备上点击上传', 'error');
         else toast('双端进度已是最新 ✓', 'success');
         rerender();
@@ -9255,14 +9318,14 @@ function handleSettingsAction(action, el, rerender) {
     }
     case 'cloud-push': {
       toast('正在上传进度…');
-      cloudPush().then((t) => toast(`已上传到云端 ☁️ ${new Date(t).toLocaleTimeString()}`, 'success'))
+      cloudPush().then((t) => toast(`已上传到云端 ${new Date(t).toLocaleTimeString()}`, 'success'))
         .catch((e) => toast(`上传失败：${e.message}`, 'error', 4200));
       return true;
     }
     case 'cloud-pull': {
       toast('正在下载并合并…');
       cloudPull().then((res) => {
-        if (res === 'merged') { toast('已下载并智能合并云端进度 ☁️', 'success'); rerender(); }
+        if (res === 'merged') { toast('已下载并智能合并云端进度', 'success'); rerender(); }
         else toast('云端还没有数据，可先上传本机进度');
       }).catch((e) => toast(`下载失败：${e.message}`, 'error', 4200));
       return true;
@@ -9271,7 +9334,7 @@ function handleSettingsAction(action, el, rerender) {
       const json = exportFullBackup(exportSceneSyncObject());
       const blob = new Blob([json], { type: 'application/json' });
       downloadBlob(blob, `vocab-pro-backup-${new Date().toISOString().slice(0, 10)}.json`);
-      toast('全量备份已导出（包含主词库 + 生活场景）⬇️', 'success');
+      toast('全量备份已导出（包含主词库 + 生活场景）', 'success');
       return true;
     }
     case 'import-data': {
@@ -9318,13 +9381,13 @@ exports.handleSettingsAction = handleSettingsAction;
 // ============================================================
 // Vocab Helper Pro v3.0 — Main Application Shell & Hash Router
 // ============================================================
-const { initStore, getState, getWord, getBook, setSettings, setTheme, setUiStyle, recordLastStudy, markMastered, toggleFrequent, toggleImportant, getFrequentWords, getImportantWords } = __req("src/core/store.js");
+const { initStore, getState, getWord, getBook, setSettings, setTheme, recordLastStudy, markMastered, toggleFrequent, toggleImportant, getFrequentWords, getImportantWords } = __req("src/core/store.js");
 const { initSceneStore } = __req("src/core/sceneStore.js");
 const { probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord } = __req("src/core/speech.js");
 const { initAutoSync } = __req("src/core/cloud.js");
 const { initPwa } = __req("src/core/pwa.js");
 const { isTypingTarget } = __req("src/core/utils.js");
-const { closeModal, toast } = __req("src/ui/components.js");
+const { closeModal, modal, toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");const { renderDashboard } = __req("src/views/dashboard.js");
 const { renderBooks, openImportModal, confirmDeleteBook } = __req("src/views/books.js");
 const { renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer, startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer, startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal, setClusterTab, setClusterPage, startClusterCards, startClusterQuiz, openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal, toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage, startUnitAudioCache, cancelUnitAudioCache, checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark, setCardPracticeDir, checkCardPractice, speakCurrentCard, openWordModal, openEditWordModal } = __req("src/views/study.js");
@@ -9415,15 +9478,64 @@ function render() {
   afterRender();
 }
 
+const MORE_ROUTES = ['books', 'scene', 'checkin', 'settings'];
+
 function syncNavHighlight() {
   document.querySelectorAll('#navTabs .tab').forEach((tab) => {
-    tab.classList.toggle('active', tab.dataset.route === currentRoute.view);
+    const active = tab.dataset.route === currentRoute.view;
+    tab.classList.toggle('active', active);
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
+  const isMore = MORE_ROUTES.includes(currentRoute.view);
+  document.querySelectorAll('#mobileDock .dock-item').forEach((item) => {
+    const r = item.dataset.route;
+    const active = r === 'more' ? isMore : r === currentRoute.view;
+    item.classList.toggle('active', active);
+    if (active && r !== 'more') item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
   });
   const themeBtn = document.getElementById('themeToggle');
   if (themeBtn) {
     const dark = getState().settings.theme === 'dark';
     themeBtn.innerHTML = uiIcon(dark ? 'sun' : 'moon', 16);
   }
+}
+
+function openMoreDrawer() {
+  const dark = getState().settings.theme === 'dark';
+  const voiceText = document.getElementById('voicePillText')?.textContent || '语音就绪';
+  const items = [
+    { route: 'books', icon: 'books', title: '词库中心', desc: '浏览与导入词库' },
+    { route: 'scene', icon: 'image', title: '生活场景看图', desc: '18 个真实生活场景' },
+    { route: 'checkin', icon: 'calendar', title: '打卡海报', desc: '成绩汇总与 PNG 导出' },
+    { route: 'settings', icon: 'settings', title: '设置中心', desc: '语音、离线与云同步' }
+  ];
+  modal(`
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="modal-head">
+      <h3>更多功能</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="sheet-grid">
+        ${items.map((it) => `
+          <button class="sheet-tile ${currentRoute.view === it.route ? 'active' : ''}" type="button" data-action="drawer-nav" data-to="${it.route}">
+            <span class="sheet-tile-icon">${uiIcon(it.icon, 20)}</span>
+            <span class="sheet-tile-title">${it.title}</span>
+            <span class="muted small">${it.desc}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div class="sheet-footer">
+        <button class="sheet-meta-btn" type="button" data-action="drawer-nav" data-to="settings">
+          <span class="voice-dot ready-dot" aria-hidden="true"></span>
+          <span>${voiceText}</span>
+        </button>
+        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色模式' : '深色模式'}</button>
+      </div>
+    </div>
+  `, { sheet: true });
 }
 
 function afterRender() {
@@ -9438,12 +9550,11 @@ function afterRender() {
 function applyAppearance() {
   const s = getState().settings || {};
   const theme = s.theme === 'dark' ? 'dark' : 'light';
-  const uiStyle = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
   document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-ui', uiStyle);
+  document.documentElement.removeAttribute('data-ui');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', theme === 'dark' ? '#0a0b0e' : (uiStyle === 'paper' ? '#f8f5ee' : (uiStyle === 'classic' ? '#4f46e5' : '#f5f6f8')));
+    meta.setAttribute('content', theme === 'dark' ? '#06070b' : '#ecebf2');
   }
   syncNavHighlight();
 }
@@ -9452,6 +9563,9 @@ function toggleTheme() {
   const next = getState().settings.theme === 'dark' ? 'light' : 'dark';
   setTheme(next);
   applyAppearance();
+  if (document.querySelector('#modalRoot .modal-sheet')) {
+    openMoreDrawer();
+  }
   if (currentRoute.view === 'settings') render();
 }
 
@@ -9467,16 +9581,23 @@ function dispatchAction(action, el) {
       navigate(v, sub ? { book: sub } : {});
       break;
     }
+    case 'open-more-drawer':
+      openMoreDrawer(); break;
+    case 'drawer-nav': {
+      closeModal();
+      const to = el.dataset.to || 'dashboard';
+      const [v, sub] = to.split('/');
+      navigate(v, sub ? { book: sub } : {});
+      break;
+    }
     case 'modal-close':
       closeModal(); break;
     case 'toggle-theme':
       toggleTheme(); break;
-    case 'set-ui-style': {
-      const style = el.dataset.style || 'minimal';
-      setUiStyle(style);
+    case 'set-theme': {
+      const nextTheme = el.dataset.theme === 'dark' ? 'dark' : 'light';
+      setTheme(nextTheme);
       applyAppearance();
-      const names = { minimal: 'Apple 极简黑白', paper: '暖纸书卷护眼', classic: '经典靛蓝（原版）' };
-      toast(`已切换界面风格：${names[style] || style}`, 'success');
       if (currentRoute.view === 'settings') render();
       break;
     }
@@ -9655,7 +9776,7 @@ function dispatchAction(action, el) {
       const wid = el.dataset.wid;
       const next = !getState().frequent.words[wid];
       toggleFrequent(wid, next);
-      toast(next ? '已加入经常错词本 🔥' : '已移出经常错词本');
+      toast(next ? '已加入经常错词本' : '已移出经常错词本');
       openWordModal(wid, render);
       render();
       break;
@@ -9663,7 +9784,7 @@ function dispatchAction(action, el) {
     case 'modal-toggle-important': {
       const wid = el.dataset.wid;
       const on = toggleImportant(wid);
-      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      toast(on ? '已加入重要单词本' : '已移出重要单词本');
       openWordModal(wid, render);
       render();
       break;
@@ -9671,11 +9792,11 @@ function dispatchAction(action, el) {
     case 'toggle-important': {
       const wid = el.dataset.wid;
       const on = toggleImportant(wid);
-      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      toast(on ? '已加入重要单词本' : '已移出重要单词本');
       if (el.textContent.includes('重要')) {
-        el.textContent = on ? '★ 已在重要单词本' : '☆ 加入重要单词本';
+        el.innerHTML = `${uiIcon(on ? 'star-fill' : 'star', 14)} ${on ? '已在重要单词本' : '加入重要单词本'}`;
       } else {
-        el.textContent = on ? '★' : '☆';
+        el.innerHTML = uiIcon(on ? 'star-fill' : 'star', 15);
       }
       el.classList.toggle('on', on);
       break;
@@ -9936,10 +10057,10 @@ function bootstrap() {
   probeCapabilities();
   initAutoSync((res) => {
     if (res === 'pulled' || res === 'merged-pushed') {
-      toast('已从云端智能合并最新进度 ☁️', 'success');
+      toast('已从云端智能合并最新进度', 'success');
       render();
     } else if (res === 'pushed') {
-      toast('已自动同步进度到云端 ☁️');
+      toast('已自动同步进度到云端');
     }
   });
 }

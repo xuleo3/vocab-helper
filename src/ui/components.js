@@ -19,30 +19,85 @@ export function toast(msg, type = 'info', duration = 2600) {
   }, duration);
 }
 
+let lastFocusedEl = null;
+
+function getFocusable(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
+
 export function modal(html, opts = {}) {
   const root = document.getElementById('modalRoot');
   if (!root) return null;
+  if (!root.querySelector('.modal-overlay')) {
+    lastFocusedEl = document.activeElement && typeof document.activeElement.focus === 'function'
+      ? document.activeElement
+      : null;
+  }
   root.innerHTML = '';
   const overlay = document.createElement('div');
-  overlay.className = 'modal-overlay';
-  overlay.innerHTML = `<div class="modal ${opts.size || ''}" role="dialog" aria-modal="true">${html}</div>`;
+  overlay.className = `modal-overlay${opts.sheet ? ' sheet-overlay' : ''}`;
+  const sheetCls = opts.sheet ? ' modal-sheet' : '';
+  overlay.innerHTML = `<div class="modal ${opts.size || ''}${sheetCls}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
   root.appendChild(overlay);
+  const dialog = overlay.querySelector('.modal');
+
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay && !opts.noDismiss) closeModal();
   });
+
+  // Trap Tab / Shift+Tab focus inside dialog
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const focusables = getFocusable(dialog);
+    if (!focusables.length) {
+      e.preventDefault();
+      if (dialog) dialog.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || document.activeElement === dialog) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  requestAnimationFrame(() => {
+    if (!dialog || !dialog.isConnected) return;
+    const firstInput = dialog.querySelector('input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])');
+    const firstBtn = dialog.querySelector('button:not([disabled])');
+    const target = firstInput || firstBtn || dialog;
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  });
+
   return overlay;
 }
 
 export function closeModal() {
   const root = document.getElementById('modalRoot');
   if (root) root.innerHTML = '';
+  const prev = lastFocusedEl;
+  lastFocusedEl = null;
+  if (prev && prev.isConnected && typeof prev.focus === 'function') {
+    requestAnimationFrame(() => {
+      try { prev.focus({ preventScroll: true }); } catch (e) {}
+    });
+  }
 }
 
 export function confirmBox(title, message, onYes, opts = {}) {
   const html = `
     <div class="modal-head">
       <h3>${esc(title)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body"><p class="muted">${esc(message)}</p></div>
     <div class="modal-foot">

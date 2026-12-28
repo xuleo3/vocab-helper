@@ -33,7 +33,7 @@ export function getActiveQuiz() {
 
 function starBtn(w) {
   const on = !!(getState().important.words && getState().important.words[w.id]);
-  return `<button class="star-btn ${on ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="${on ? '移出重要单词本' : '加入重要单词本'}">${on ? '★' : '☆'}</button>`;
+  return `<button class="star-btn ${on ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}" title="${on ? '移出重要单词本' : '加入重要单词本'}" aria-label="${on ? '移出重要单词本' : '加入重要单词本'}">${uiIcon(on ? 'star-fill' : 'star', 15)}</button>`;
 }
 
 export function renderTest(params = {}) {
@@ -157,14 +157,16 @@ function renderQuiz() {
   const qn = quiz.idx + 1;
   const total = quiz.words.length;
   const pct = Math.round((qn / total) * 100);
-  const modeTag = quiz.listen ? '🔊 听音写意' : (quiz.reverse ? '✍️ 中文写英文' : '👀 看词写意');
+  const modeTag = quiz.listen
+    ? `${uiIcon('headphones', 14)} 听音写意`
+    : (quiz.reverse ? `${uiIcon('edit', 14)} 中文写英文` : `${uiIcon('eye', 14)} 看词写意`);
 
   let html = `
     <div class="quiz-wrap">
       <div style="margin-bottom:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap" class="muted small">
-          <span>${modeTag} · ${esc(quiz.scope.scopeLabel || '')}</span>
-          <span>第 <b>${qn}</b> / ${total} 题 · 对 <b style="color:var(--green-text)">${quiz.correct}</b> · 错 <b style="color:var(--red-text)">${quiz.wrong}</b></span>
+          <span class="inline-meta">${modeTag} · ${esc(quiz.scope.scopeLabel || '')}</span>
+          <span class="tabular">第 <b>${qn}</b> / ${total} 题 · 对 <b style="color:var(--green-text)">${quiz.correct}</b> · 错 <b style="color:var(--red-text)">${quiz.wrong}</b></span>
         </div>
         <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
       </div>
@@ -176,7 +178,7 @@ function renderQuiz() {
     html += `
       <div class="quiz-listen-hero">
         <div class="listen-word-hidden">听标准发音，写出中文意思</div>
-        <button class="listen-play-btn" type="button" data-action="speak-current">🔊 重听发音 (Alt+R)</button>
+        <button class="listen-play-btn" type="button" data-action="speak-current">${uiIcon('volume', 17)} 重听发音 (Alt+R)</button>
         <div class="muted small" style="margin-top:10px">新题自动播报，可随时重听</div>
       </div>
     `;
@@ -196,7 +198,7 @@ function renderQuiz() {
           ${quiz.showPhonetic && w.phonetic ? `<div class="phonetic">${esc(w.phonetic)}</div>` : ''}
           ${posBadge(w.pos)}${starBtn(w)}${speakBtn(w.id)}
         </div>
-        ${w.aliases && w.aliases.length ? `<div class="quiz-note">📝 全称 / 别名：${esc(w.aliases.join('；'))}</div>` : ''}
+        ${w.aliases && w.aliases.length ? `<div class="quiz-note">${uiIcon('file-text', 13)} 全称 / 别名：${esc(w.aliases.join('；'))}</div>` : ''}
       `;
     }
   } else {
@@ -291,7 +293,7 @@ function renderQuiz() {
     html += `
       <div class="btn-row">
         <button class="btn btn-sm star-btn ${inImp ? 'on' : ''}" type="button" data-action="toggle-important" data-wid="${esc(w.id)}">
-          ${inImp ? '★ 已在重要单词本' : '☆ 加入重要单词本'}
+          ${uiIcon(inImp ? 'star-fill' : 'star', 14)} ${inImp ? '已在重要单词本' : '加入重要单词本'}
         </button>
         <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(w.id)}">查看完整详情</button>
       </div>
@@ -299,19 +301,19 @@ function renderQuiz() {
 
     if (!ok) {
       if (w.collocations && w.collocations.length) {
-        html += `<div class="detail-block"><div class="detail-label">📎 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
+        html += `<div class="detail-block"><div class="detail-label">${uiIcon('link', 13)} 词组 / 搭配</div><ul class="plain-list">${w.collocations.map((c) => `<li>${esc(c)}</li>`).join('')}</ul></div>`;
       }
       if (w.tips && w.tips.length) {
-        html += `<div class="detail-block"><div class="detail-label">💡 助记提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+        html += `<div class="detail-block"><div class="detail-label">${uiIcon('lightbulb', 13)} 助记提示</div><ul class="plain-list">${w.tips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
       }
     }
 
     html += `
       <div class="btn-row" style="margin-top:18px">
-        ${quiz.idx > 0 ? '<button class="btn" type="button" data-action="prev-question">← 上一题</button>' : ''}
+        ${quiz.idx > 0 ? `<button class="btn" type="button" data-action="prev-question">${uiIcon('arrow-left', 14)} 上一题</button>` : ''}
         ${quiz.idx < total - 1
-          ? '<button class="btn btn-primary btn-lg" type="button" data-action="next-question">下一题 (Enter) →</button>'
-          : '<button class="btn btn-primary btn-lg" type="button" data-action="finish-test">查看测试结果 🎉</button>'}
+          ? `<button class="btn btn-primary btn-lg" type="button" data-action="next-question">下一题 (Enter) ${uiIcon('arrow-right', 15)}</button>`
+          : `<button class="btn btn-primary btn-lg" type="button" data-action="finish-test">查看测试结果 ${uiIcon('award', 16)}</button>`}
       </div>
     `;
   }
@@ -326,14 +328,14 @@ function renderResult() {
   const wrongItems = quiz.results.filter((r) => r && !r.correct);
 
   return `
-    <div class="page-head"><h1>🎉 测试报告</h1></div>
+    <div class="page-head"><h1>${uiIcon('award', 22)} 测试报告</h1></div>
     <div class="card result-hero">
       <div class="result-score">${acc}%</div>
       <div class="result-line">答对 <b>${quiz.correct}</b> / ${total} · 答错 <b>${quiz.wrong}</b> 词</div>
       ${quiz.resultBookName ? `<div class="result-line muted small">错词已实时沉淀到「${esc(quiz.resultBookName)}」并安排艾宾浩斯复习</div>` : ''}
       <div class="btn-row center" style="margin-top:18px">
-        <button class="btn btn-primary" type="button" data-action="open-checkin" data-idx="0">📸 生成今日打卡海报</button>
-        <button class="btn" type="button" data-action="nav" data-to="errors">📕 查看错题本</button>
+        <button class="btn btn-primary" type="button" data-action="open-checkin" data-idx="0">${uiIcon('camera', 15)} 生成今日打卡海报</button>
+        <button class="btn" type="button" data-action="nav" data-to="errors">${uiIcon('rotate-ccw', 14)} 查看错题本</button>
         <button class="btn" type="button" data-action="nav" data-to="test">再测一轮</button>
       </div>
     </div>
@@ -341,7 +343,7 @@ function renderResult() {
     ${wrongItems.length ? `
       <div class="section-title">
         <h2>错词速览（${wrongItems.length}）</h2>
-        <button class="btn btn-sm btn-primary" type="button" data-action="retest-wrong">🔁 立刻重测这 ${wrongItems.length} 词</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="retest-wrong">${uiIcon('repeat', 14)} 立刻重测这 ${wrongItems.length} 词</button>
       </div>
       <div class="word-list">
         ${wrongItems.map((r) => {
@@ -359,7 +361,7 @@ function renderResult() {
           `;
         }).join('')}
       </div>
-    ` : '<div class="card empty-state" style="margin-top:16px">全部答对，完美通关！🎉</div>'}
+    ` : `<div class="card empty-state" style="margin-top:16px">${uiIcon('check-circle', 18)} 全部答对，完美通关！</div>`}
   `;
 }
 
@@ -629,7 +631,7 @@ export function startConfiguredTest(preset, onNavigate) {
     buildQuiz(list, scope, onNavigate);
   } else if (preset === 'srs') {
     const words = getDueReviewWords(count === 'all' ? 60 : parseInt(count, 10));
-    if (!words.length) { toast('今天没有到期的遗忘复习词 🎉', 'success'); return; }
+    if (!words.length) { toast('今天没有到期的遗忘复习词', 'success'); return; }
     buildQuiz(words, {
       preset: 'srs', shuffle: shuffleOn, count, showPhonetic,
       scopeLabel: `艾宾浩斯到期复习（${words.length}词）`
@@ -838,7 +840,7 @@ export function launchErrorBookQuiz(ebId, onNavigate) {
   const eb = getErrorBook(ebId);
   if (!eb) return;
   const words = getErrorBookWords(eb, true);
-  if (!words.length) { toast('这个错题本已全部攻克 🎉', 'success'); return; }
+  if (!words.length) { toast('这个错题本已全部攻克', 'success'); return; }
   const bk = getBook(eb.bookId);
   buildQuiz(words, {
     preset: 'error',
@@ -874,7 +876,7 @@ export function launchErrorBookUnitQuiz(ebId, unitName, onNavigate) {
 
 export function launchSrsDueQuiz(onNavigate) {
   const words = getDueReviewWords(40);
-  if (!words.length) { toast('今天暂时没有到期的艾宾浩斯复习词 🎉', 'success'); return; }
+  if (!words.length) { toast('今天暂时没有到期的艾宾浩斯复习词', 'success'); return; }
   buildQuiz(words, {
     preset: 'srs',
     shuffle: true,

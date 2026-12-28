@@ -3,7 +3,7 @@
 // ============================================================
 
 import {
-  initStore, getState, getWord, getBook, setSettings, setTheme, setUiStyle, recordLastStudy,
+  initStore, getState, getWord, getBook, setSettings, setTheme, recordLastStudy,
   markMastered, toggleFrequent, toggleImportant, getFrequentWords, getImportantWords
 } from './core/store.js';
 import { initSceneStore } from './core/sceneStore.js';
@@ -13,7 +13,7 @@ import {
 import { initAutoSync } from './core/cloud.js';
 import { initPwa } from './core/pwa.js';
 import { isTypingTarget } from './core/utils.js';
-import { closeModal, toast } from './ui/components.js';
+import { closeModal, modal, toast } from './ui/components.js';
 import { uiIcon } from './ui/icons.js';
 
 import { renderDashboard } from './views/dashboard.js';
@@ -134,15 +134,64 @@ function render() {
   afterRender();
 }
 
+const MORE_ROUTES = ['books', 'scene', 'checkin', 'settings'];
+
 function syncNavHighlight() {
   document.querySelectorAll('#navTabs .tab').forEach((tab) => {
-    tab.classList.toggle('active', tab.dataset.route === currentRoute.view);
+    const active = tab.dataset.route === currentRoute.view;
+    tab.classList.toggle('active', active);
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
+  const isMore = MORE_ROUTES.includes(currentRoute.view);
+  document.querySelectorAll('#mobileDock .dock-item').forEach((item) => {
+    const r = item.dataset.route;
+    const active = r === 'more' ? isMore : r === currentRoute.view;
+    item.classList.toggle('active', active);
+    if (active && r !== 'more') item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
   });
   const themeBtn = document.getElementById('themeToggle');
   if (themeBtn) {
     const dark = getState().settings.theme === 'dark';
     themeBtn.innerHTML = uiIcon(dark ? 'sun' : 'moon', 16);
   }
+}
+
+function openMoreDrawer() {
+  const dark = getState().settings.theme === 'dark';
+  const voiceText = document.getElementById('voicePillText')?.textContent || '语音就绪';
+  const items = [
+    { route: 'books', icon: 'books', title: '词库中心', desc: '浏览与导入词库' },
+    { route: 'scene', icon: 'image', title: '生活场景看图', desc: '18 个真实生活场景' },
+    { route: 'checkin', icon: 'calendar', title: '打卡海报', desc: '成绩汇总与 PNG 导出' },
+    { route: 'settings', icon: 'settings', title: '设置中心', desc: '语音、离线与云同步' }
+  ];
+  modal(`
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="modal-head">
+      <h3>更多功能</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="sheet-grid">
+        ${items.map((it) => `
+          <button class="sheet-tile ${currentRoute.view === it.route ? 'active' : ''}" type="button" data-action="drawer-nav" data-to="${it.route}">
+            <span class="sheet-tile-icon">${uiIcon(it.icon, 20)}</span>
+            <span class="sheet-tile-title">${it.title}</span>
+            <span class="muted small">${it.desc}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div class="sheet-footer">
+        <button class="sheet-meta-btn" type="button" data-action="drawer-nav" data-to="settings">
+          <span class="voice-dot ready-dot" aria-hidden="true"></span>
+          <span>${voiceText}</span>
+        </button>
+        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色模式' : '深色模式'}</button>
+      </div>
+    </div>
+  `, { sheet: true });
 }
 
 function afterRender() {
@@ -157,12 +206,11 @@ function afterRender() {
 function applyAppearance() {
   const s = getState().settings || {};
   const theme = s.theme === 'dark' ? 'dark' : 'light';
-  const uiStyle = ['minimal', 'paper', 'classic'].includes(s.uiStyle) ? s.uiStyle : 'minimal';
   document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-ui', uiStyle);
+  document.documentElement.removeAttribute('data-ui');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', theme === 'dark' ? '#0a0b0e' : (uiStyle === 'paper' ? '#f8f5ee' : (uiStyle === 'classic' ? '#4f46e5' : '#f5f6f8')));
+    meta.setAttribute('content', theme === 'dark' ? '#06070b' : '#ecebf2');
   }
   syncNavHighlight();
 }
@@ -171,6 +219,9 @@ function toggleTheme() {
   const next = getState().settings.theme === 'dark' ? 'light' : 'dark';
   setTheme(next);
   applyAppearance();
+  if (document.querySelector('#modalRoot .modal-sheet')) {
+    openMoreDrawer();
+  }
   if (currentRoute.view === 'settings') render();
 }
 
@@ -186,16 +237,23 @@ function dispatchAction(action, el) {
       navigate(v, sub ? { book: sub } : {});
       break;
     }
+    case 'open-more-drawer':
+      openMoreDrawer(); break;
+    case 'drawer-nav': {
+      closeModal();
+      const to = el.dataset.to || 'dashboard';
+      const [v, sub] = to.split('/');
+      navigate(v, sub ? { book: sub } : {});
+      break;
+    }
     case 'modal-close':
       closeModal(); break;
     case 'toggle-theme':
       toggleTheme(); break;
-    case 'set-ui-style': {
-      const style = el.dataset.style || 'minimal';
-      setUiStyle(style);
+    case 'set-theme': {
+      const nextTheme = el.dataset.theme === 'dark' ? 'dark' : 'light';
+      setTheme(nextTheme);
       applyAppearance();
-      const names = { minimal: 'Apple 极简黑白', paper: '暖纸书卷护眼', classic: '经典靛蓝（原版）' };
-      toast(`已切换界面风格：${names[style] || style}`, 'success');
       if (currentRoute.view === 'settings') render();
       break;
     }
@@ -374,7 +432,7 @@ function dispatchAction(action, el) {
       const wid = el.dataset.wid;
       const next = !getState().frequent.words[wid];
       toggleFrequent(wid, next);
-      toast(next ? '已加入经常错词本 🔥' : '已移出经常错词本');
+      toast(next ? '已加入经常错词本' : '已移出经常错词本');
       openWordModal(wid, render);
       render();
       break;
@@ -382,7 +440,7 @@ function dispatchAction(action, el) {
     case 'modal-toggle-important': {
       const wid = el.dataset.wid;
       const on = toggleImportant(wid);
-      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      toast(on ? '已加入重要单词本' : '已移出重要单词本');
       openWordModal(wid, render);
       render();
       break;
@@ -390,11 +448,11 @@ function dispatchAction(action, el) {
     case 'toggle-important': {
       const wid = el.dataset.wid;
       const on = toggleImportant(wid);
-      toast(on ? '已加入重要单词本 ⭐' : '已移出重要单词本');
+      toast(on ? '已加入重要单词本' : '已移出重要单词本');
       if (el.textContent.includes('重要')) {
-        el.textContent = on ? '★ 已在重要单词本' : '☆ 加入重要单词本';
+        el.innerHTML = `${uiIcon(on ? 'star-fill' : 'star', 14)} ${on ? '已在重要单词本' : '加入重要单词本'}`;
       } else {
-        el.textContent = on ? '★' : '☆';
+        el.innerHTML = uiIcon(on ? 'star-fill' : 'star', 15);
       }
       el.classList.toggle('on', on);
       break;
@@ -655,10 +713,10 @@ function bootstrap() {
   probeCapabilities();
   initAutoSync((res) => {
     if (res === 'pulled' || res === 'merged-pushed') {
-      toast('已从云端智能合并最新进度 ☁️', 'success');
+      toast('已从云端智能合并最新进度', 'success');
       render();
     } else if (res === 'pushed') {
-      toast('已自动同步进度到云端 ☁️');
+      toast('已自动同步进度到云端');
     }
   });
 }

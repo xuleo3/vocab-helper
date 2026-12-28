@@ -67,6 +67,9 @@ export function renderErrors() {
     }
 
     const counts = getErrorBookCounts(eb);
+    const pPct = counts.total ? (counts.pending / counts.total) * 100 : 0;
+    const cPct = counts.total ? (counts.consolidating / counts.total) * 100 : 0;
+    const mPct = counts.total ? (counts.mastered / counts.total) * 100 : 0;
     const unitCounts = {};
     Object.keys(eb.words).forEach((wid) => {
       const w = getWord(wid);
@@ -82,10 +85,15 @@ export function renderErrors() {
           <div>
             <span class="eb-name">${esc(eb.name)}</span>
             <div class="eb-counts">
-              <span class="tag tag-red">待复习 ${counts.pending}</span>
-              <span class="tag tag-amber">巩固中 ${counts.consolidating}</span>
-              <span class="tag tag-green">已攻克 ${counts.mastered}</span>
+              <span class="tag tag-red">${uiIcon('clock', 11)} 待复习 ${counts.pending}</span>
+              <span class="tag tag-amber">${uiIcon('refresh', 11)} 巩固中 ${counts.consolidating}</span>
+              <span class="tag tag-green">${uiIcon('check', 11)} 已攻克 ${counts.mastered}</span>
               <span class="muted small">共 ${counts.total} 词${unitNames.length ? ` · ${unitNames.length} 个单元` : ''}</span>
+            </div>
+            <div class="eb-stage-bar" role="img" aria-label="待复习 ${counts.pending}，巩固中 ${counts.consolidating}，已攻克 ${counts.mastered}">
+              <span class="eb-seg-pending" style="width:${pPct.toFixed(1)}%"></span>
+              <span class="eb-seg-consolidating" style="width:${cPct.toFixed(1)}%"></span>
+              <span class="eb-seg-mastered" style="width:${mPct.toFixed(1)}%"></span>
             </div>
             ${unitNames.length ? `
               <div class="chips" style="margin-top:8px">
@@ -100,7 +108,7 @@ export function renderErrors() {
           <div class="eb-actions">
             ${counts.active
               ? `<button class="btn btn-sm btn-primary" type="button" data-action="test-errorbook" data-eb="${esc(eb.id)}">复习待巩固 (${counts.active})</button>`
-              : '<span class="mastered-all">已全部彻底攻克 ✓</span>'}
+              : `<span class="mastered-all">${uiIcon('check-circle', 14)} 已全部彻底攻克</span>`}
             <button class="btn btn-sm" type="button" data-action="view-errorbook" data-eb="${esc(eb.id)}">查看错词</button>
             <button class="btn btn-sm btn-danger" type="button" data-action="clear-errorbook" data-eb="${esc(eb.id)}">清空</button>
           </div>
@@ -178,8 +186,14 @@ export function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active
       if (!w) return '';
       const e = eb.words[wid];
       const un = widUnit.get(wid) || '';
+      const streak = e.mastered ? target : Math.min(target, e.correctStreak || 0);
+      const dots = Array.from({ length: target }, (_, i) => {
+        const cls = e.mastered ? 'filled-green' : (i < streak ? 'filled-amber' : '');
+        return `<span class="streak-dot ${cls}" aria-hidden="true"></span>`;
+      }).join('');
+      const streakDotsHtml = `<span class="streak-dots" title="巩固进度 ${streak}/${target}">${dots}</span>`;
       const statusBadge = e.mastered
-        ? '<span class="tag tag-green">已攻克</span>'
+        ? `<span class="tag tag-green">${uiIcon('check', 11)} 已攻克</span>`
         : ((e.correctStreak || 0) > 0
           ? `<span class="tag tag-amber">巩固 ${e.correctStreak}/${target}</span>`
           : `<span class="tag tag-red">错 ${e.wrongCount} 次</span>`);
@@ -192,6 +206,7 @@ export function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active
             <span class="word-mean">${meaningPreview(w)}</span>
           </div>
           <div class="word-row-side">
+            ${streakDotsHtml}
             ${statusBadge}
             ${e.mastered
               ? `<button class="btn btn-xs" type="button" data-action="reopen-error-word" data-eb="${esc(ebId)}" data-wid="${esc(w.id)}" data-unit="${esc(unitFilter)}" data-status="${esc(statusFilter)}">重练</button>`
@@ -207,7 +222,7 @@ export function openErrorBookModal(ebId, unitFilter = '', statusFilter = 'active
   modal(`
     <div class="modal-head">
       <h3>${esc(eb.name)}</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });
@@ -232,7 +247,7 @@ export function openFrequentModal() {
             <div class="word-row-side">
               <span class="tag tag-red">错 ${e.wrongCount} 次</span>
               ${speakBtn(w.id)}
-              <button class="icon-btn" type="button" title="移出" data-action="remove-frequent" data-wid="${esc(w.id)}">🗑</button>
+              <button class="icon-btn icon-btn-sm" type="button" title="移出" aria-label="移出" data-action="remove-frequent" data-wid="${esc(w.id)}">${uiIcon('trash', 14)}</button>
             </div>
           </div>
         `;
@@ -240,8 +255,8 @@ export function openFrequentModal() {
 
   modal(`
     <div class="modal-head">
-      <h3>🔥 经常错词本（${ids.length}）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('flame', 15)} 经常错词本（${ids.length}）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });
@@ -264,7 +279,7 @@ export function openImportantModal() {
             </div>
             <div class="word-row-side">
               ${speakBtn(w.id)}
-              <button class="icon-btn" type="button" title="移出重要单词本" data-action="remove-important" data-wid="${esc(w.id)}">🗑</button>
+              <button class="icon-btn icon-btn-sm" type="button" title="移出重要单词本" aria-label="移出重要单词本" data-action="remove-important" data-wid="${esc(w.id)}">${uiIcon('trash', 14)}</button>
             </div>
           </div>
         `;
@@ -272,8 +287,8 @@ export function openImportantModal() {
 
   modal(`
     <div class="modal-head">
-      <h3>⭐ 重要单词本（${ids.length}）</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('star-fill', 15)} 重要单词本（${ids.length}）</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">${body}</div>
   `, { size: 'lg' });

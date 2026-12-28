@@ -41,7 +41,7 @@ function wordPhoto(en, emoji) {
 
 function starBtn(w) {
   const on = !!getSceneState().important.words[w.id];
-  return `<button class="btn btn-sm star-btn ${on ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${on ? '★ 已在重要本' : '☆ 加入重要本'}</button>`;
+  return `<button class="btn btn-sm star-btn ${on ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${uiIcon(on ? 'star-fill' : 'star', 14)} ${on ? '已在重要本' : '加入重要本'}</button>`;
 }
 
 export function renderScene() {
@@ -133,7 +133,7 @@ function renderLearn() {
             <button class="seg-btn ${mode === 'browse' ? 'active' : ''}" type="button" data-scene-action="mode" data-scene="${esc(sceneId)}" data-mode="browse">列表浏览</button>
             <button class="seg-btn ${mode === 'card' ? 'active' : ''}" type="button" data-scene-action="mode" data-scene="${esc(sceneId)}" data-mode="card">卡片看图</button>
           </div>
-          <button class="btn btn-sm btn-primary" type="button" data-scene-action="test" data-scene="${esc(sceneId)}">🖼️ 测试本场景</button>
+          <button class="btn btn-sm btn-primary" type="button" data-scene-action="test" data-scene="${esc(sceneId)}">${uiIcon('edit', 14)} 测试本场景</button>
         </div>
       </div>
       <div class="scene-banner">${scenePhoto(sc.photo, sc.icon)}</div>
@@ -162,7 +162,7 @@ function renderLearn() {
               <div>${posBadge(w.pos)}</div>
               <div style="font-size:18px;font-weight:700;margin:6px 0">${esc(w.zh)}</div>
               <div class="btn-row center">
-                <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊 朗读发音</button>
+                <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">${uiIcon('volume', 14)} 朗读发音</button>
                 ${starBtn(w)}
               </div>
             </div>
@@ -204,9 +204,9 @@ function renderLearn() {
             </div>
             <div class="word-row-side">
               ${mastered ? '<span class="tag tag-green">已掌握</span>' : ''}
-              <button class="star-btn ${imp ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}">${imp ? '★' : '☆'}</button>
-              <button class="icon-btn" type="button" data-scene-action="toggle-mastered" data-wid="${esc(w.id)}" title="标记掌握">${mastered ? '✅' : '☑️'}</button>
-              <button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button>
+              <button class="star-btn ${imp ? 'on' : ''}" type="button" data-scene-action="toggle-important" data-wid="${esc(w.id)}" aria-label="${imp ? '移出重要本' : '加入重要本'}">${uiIcon(imp ? 'star-fill' : 'star', 15)}</button>
+              <button class="icon-btn icon-btn-sm ${mastered ? 'btn-mastered-on' : ''}" type="button" data-scene-action="toggle-mastered" data-wid="${esc(w.id)}" title="标记掌握" aria-label="标记掌握">${uiIcon(mastered ? 'check-square' : 'square', 15)}</button>
+              <button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读发音">${uiIcon('volume', 15)}</button>
             </div>
           </div>
         `;
@@ -221,7 +221,7 @@ function renderTestSetup() {
   return `
     <div class="page-head">
       <div class="page-head-row">
-        <h1>🖼️ 看图认词 · 测试</h1>
+        <h1>${uiIcon('image', 20)} 看图认词 · 测试</h1>
         <button class="btn btn-sm" type="button" data-scene-action="home">← 返回场景</button>
       </div>
       <p class="muted">看图片写英文单词（5字母以上容忍1字母小拼写误差），支持「接受我的答案」记录同义拼写。</p>
@@ -255,7 +255,7 @@ function renderQuiz() {
     <div class="quiz-wrap">
       <div style="margin-bottom:12px">
         <div class="muted small" style="display:flex;justify-content:space-between">
-          <span>🖼️ 看图认词 · ${esc(quiz.scope.scopeLabel || '')}</span>
+          <span class="inline-meta">${uiIcon('image', 13)} 看图认词 · ${esc(quiz.scope.scopeLabel || '')}</span>
           <span>第 ${qn} / ${total} 题 · 对 ${quiz.correct} · 错 ${quiz.wrong}</span>
         </div>
         <div class="progress"><div class="progress-bar" style="width:${Math.round((qn / total) * 100)}%"></div></div>
@@ -268,7 +268,7 @@ function renderQuiz() {
           <input id="sceneQuizInput" class="input quiz-input" placeholder="看图写出英文单词，回车提交" autocomplete="off" spellcheck="false">
           <div class="btn-row">
             ${quiz.idx > 0 ? '<button class="btn" type="button" data-scene-action="prev">← 上一题</button>' : ''}
-            <button class="btn" type="button" data-scene-action="hint">💡 提示</button>
+            <button class="btn" type="button" data-scene-action="hint">${uiIcon('lightbulb', 14)} 提示</button>
             <button class="btn btn-primary btn-lg" type="button" data-scene-action="submit">提交答案</button>
           </div>
         ` : `
@@ -287,14 +287,14 @@ function renderQuiz() {
             </div>
           ` : ''}
           <div class="btn-row">
-            <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊 发音</button>
+            <button class="btn btn-sm btn-soft" type="button" data-scene-action="speak" data-en="${esc(w.en)}">${uiIcon('volume', 14)} 发音</button>
             ${starBtn(w)}
           </div>
           <div class="btn-row" style="margin-top:16px">
-            ${quiz.idx > 0 ? '<button class="btn" type="button" data-scene-action="prev">← 上一题</button>' : ''}
+            ${quiz.idx > 0 ? `<button class="btn" type="button" data-scene-action="prev">${uiIcon('arrow-left', 14)} 上一题</button>` : ''}
             ${quiz.idx < total - 1
-              ? '<button class="btn btn-primary btn-lg" type="button" data-scene-action="next">下一题 (Enter) →</button>'
-              : '<button class="btn btn-primary btn-lg" type="button" data-scene-action="finish">查看结果 🎉</button>'}
+              ? `<button class="btn btn-primary btn-lg" type="button" data-scene-action="next">下一题 (Enter) ${uiIcon('arrow-right', 15)}</button>`
+              : `<button class="btn btn-primary btn-lg" type="button" data-scene-action="finish">查看结果 ${uiIcon('award', 15)}</button>`}
           </div>
         `}
       </div>
@@ -308,14 +308,14 @@ function renderResult() {
   const acc = total ? Math.round((quiz.correct / total) * 100) : 0;
   const wrongItems = quiz.results.filter((r) => r && !r.correct);
   return `
-    <div class="page-head"><h1>🎉 看图测试结果</h1></div>
+    <div class="page-head"><h1>${uiIcon('award', 22)} 看图测试结果</h1></div>
     <div class="card result-hero">
       <div class="result-score">${acc}%</div>
       <div class="result-line">答对 <b>${quiz.correct}</b> / ${total} · 答错 <b>${quiz.wrong}</b> 词</div>
       <div class="result-line muted small">错词已自动加入「${esc(quiz.resultBookName)}」</div>
       <div class="btn-row center" style="margin-top:16px">
-        ${wrongItems.length ? `<button class="btn btn-primary" type="button" data-scene-action="retest-wrong">🔁 重测这 ${wrongItems.length} 词</button>` : ''}
-        <button class="btn" type="button" data-scene-action="goto-errors">📕 场景错题本</button>
+        ${wrongItems.length ? `<button class="btn btn-primary" type="button" data-scene-action="retest-wrong">${uiIcon('repeat', 14)} 重测这 ${wrongItems.length} 词</button>` : ''}
+        <button class="btn" type="button" data-scene-action="goto-errors">${uiIcon('rotate-ccw', 14)} 场景错题本</button>
         <button class="btn" type="button" data-scene-action="home">返回场景</button>
       </div>
     </div>
@@ -324,7 +324,7 @@ function renderResult() {
       <div class="word-list">${wrongItems.map((r) => {
         const w = getSceneWord(r.wid);
         if (!w) return '';
-        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button></div></div>`;
+        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读">${uiIcon('volume', 15)}</button></div></div>`;
       }).join('')}</div>
     ` : ''}
   `;
@@ -337,14 +337,14 @@ function renderErrors() {
   let html = `
     <div class="page-head">
       <div class="page-head-row">
-        <h1>📕 生活场景错题本</h1>
-        <button class="btn btn-sm" type="button" data-scene-action="home">← 返回场景</button>
+        <h1>${uiIcon('rotate-ccw', 20)} 生活场景错题本</h1>
+        <button class="btn btn-sm" type="button" data-scene-action="home">${uiIcon('arrow-left', 14)} 返回场景</button>
       </div>
       <p class="muted">重测仅抽待复习词，答对自动标记已攻克。</p>
     </div>
     <div class="book-grid">
-      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">⭐ 场景重要本（${impCount}）</span></div><div class="eb-actions">${impCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-important">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-important">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
-      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">🔥 场景常错本（${freqCount}）</span></div><div class="eb-actions">${freqCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-frequent">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-frequent">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
+      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">${uiIcon('star-fill', 15)} 场景重要本（${impCount}）</span></div><div class="eb-actions">${impCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-important">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-important">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
+      <div class="card error-book-card"><div class="eb-head"><div><span class="eb-name">${uiIcon('flame', 15)} 场景常错本（${freqCount}）</span></div><div class="eb-actions">${freqCount ? '<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-frequent">重测</button><button class="btn btn-sm" type="button" data-scene-action="view-frequent">查看</button>' : '<span class="muted small">暂无</span>'}</div></div></div>
     </div>
   `;
 
@@ -368,7 +368,7 @@ function renderErrors() {
               </div>
             </div>
             <div class="eb-actions">
-              ${c.pending ? `<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-eb" data-eb="${esc(eb.id)}">复习待巩固</button>` : '<span class="mastered-all">🎉 已攻克</span>'}
+              ${c.pending ? `<button class="btn btn-sm btn-primary" type="button" data-scene-action="test-eb" data-eb="${esc(eb.id)}">复习待巩固</button>` : `<span class="mastered-all">${uiIcon('check-circle', 14)} 已攻克</span>`}
               <button class="btn btn-sm" type="button" data-scene-action="view-eb" data-eb="${esc(eb.id)}">单词</button>
               <button class="btn btn-sm btn-danger" type="button" data-scene-action="clear-eb" data-eb="${esc(eb.id)}">清空</button>
             </div>
@@ -382,7 +382,7 @@ function renderErrors() {
   });
 
   if (!st.errorBooks.some((e) => e.words && Object.keys(e.words).length > 0)) {
-    html += '<div class="card empty-state" style="margin-top:16px">各场景目前还没有错题 🎉</div>';
+    html += `<div class="card empty-state" style="margin-top:16px">${uiIcon('check-circle', 16)} 各场景目前还没有错题</div>`;
   }
   return html;
 }
@@ -566,7 +566,7 @@ function submitSceneQuiz(rerender) {
 
 function openSceneListModal(title, words, mode, ebId) {
   modal(`
-    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-action="modal-close">✕</button></div>
+    <div class="modal-head"><h3>${esc(title)}</h3><button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button></div>
     <div class="modal-body">
       ${!words.length ? '<p class="muted">暂无单词。</p>' : `<div class="word-list">${words.map((w) => {
         const rm = mode === 'eb'
@@ -574,7 +574,7 @@ function openSceneListModal(title, words, mode, ebId) {
           : (mode === 'imp'
             ? `<button class="btn btn-xs btn-danger" type="button" data-scene-action="rm-imp" data-wid="${esc(w.id)}">移除</button>`
             : `<button class="btn btn-xs btn-danger" type="button" data-scene-action="rm-freq" data-wid="${esc(w.id)}">移除</button>`);
-        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}">🔊</button>${rm}</div></div>`;
+        return `<div class="word-row"><div class="scene-word-emoji">${w.emoji}</div><div class="word-row-main"><span class="word-h">${esc(w.en)}</span><span class="word-mean">${esc(w.zh)}</span></div><div class="word-row-side"><button class="speak-btn" type="button" data-scene-action="speak" data-en="${esc(w.en)}" aria-label="朗读">${uiIcon('volume', 15)}</button>${rm}</div></div>`;
       }).join('')}</div>`}
     </div>
   `, { size: 'lg' });
@@ -601,14 +601,14 @@ export function handleSceneAction(el, rerender) {
       speak(el.dataset.en); break;
     case 'toggle-important': {
       const on = toggleSceneImportant(el.dataset.wid);
-      toast(on ? '已加入场景重要本 ⭐' : '已移出场景重要本');
+      toast(on ? '已加入场景重要本' : '已移出场景重要本');
       rerender();
       break;
     }
     case 'toggle-mastered': {
       const on = !getSceneState().mastered[el.dataset.wid];
       markSceneMastered(el.dataset.wid, on);
-      toast(on ? '已标记掌握 ✅' : '已取消掌握');
+      toast(on ? '已标记掌握' : '已取消掌握');
       rerender();
       break;
     }
@@ -726,7 +726,7 @@ export function handleSceneAction(el, rerender) {
       const eb = getSceneErrorBook(el.dataset.eb);
       if (!eb) return;
       const words = getSceneErrorWords(eb, true);
-      if (!words.length) { toast('已全部攻克 🎉', 'success'); return; }
+      if (!words.length) { toast('已全部攻克', 'success'); return; }
       startSceneQuiz(words, { preset: 'error', sceneId: eb.sceneId, kind: 'sub', parentEbId: eb.id, shuffle: true, count: 'all', scopeLabel: eb.name }, rerender);
       break;
     }
@@ -739,8 +739,8 @@ export function handleSceneAction(el, rerender) {
       if (eb) openSceneListModal(eb.name, getSceneErrorWords(eb), 'eb', eb.id);
       break;
     }
-    case 'view-important': openSceneListModal('⭐ 场景重要本', getSceneImportantWords(), 'imp'); break;
-    case 'view-frequent': openSceneListModal('🔥 场景常错本', getSceneFrequentWords(), 'freq'); break;
+    case 'view-important': openSceneListModal('场景重要本', getSceneImportantWords(), 'imp'); break;
+    case 'view-frequent': openSceneListModal('场景常错本', getSceneFrequentWords(), 'freq'); break;
     case 'clear-eb':
       confirmBox('清空场景错题本', '确定清空这个场景错题本吗？', () => { clearSceneErrorBook(el.dataset.eb); toast('已清空'); rerender(); }, { yesText: '清空' });
       break;
@@ -750,9 +750,9 @@ export function handleSceneAction(el, rerender) {
       rerender();
       break;
     case 'rm-imp':
-      removeSceneImportant(el.dataset.wid); openSceneListModal('⭐ 场景重要本', getSceneImportantWords(), 'imp'); rerender(); break;
+      removeSceneImportant(el.dataset.wid); openSceneListModal('场景重要本', getSceneImportantWords(), 'imp'); rerender(); break;
     case 'rm-freq':
-      removeSceneFrequent(el.dataset.wid); openSceneListModal('🔥 场景常错本', getSceneFrequentWords(), 'freq'); rerender(); break;
+      removeSceneFrequent(el.dataset.wid); openSceneListModal('场景常错本', getSceneFrequentWords(), 'freq'); rerender(); break;
   }
 }
 

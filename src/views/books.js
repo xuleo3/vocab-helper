@@ -93,8 +93,8 @@ export function renderBooks() {
 export function openImportModal(onSuccess) {
   const html = `
     <div class="modal-head">
-      <h3>➕ 导入自定义单词本</h3>
-      <button class="icon-btn" type="button" data-action="modal-close">✕</button>
+      <h3>${uiIcon('plus', 16)} 导入自定义单词本</h3>
+      <button class="icon-btn" type="button" data-action="modal-close" aria-label="关闭">${uiIcon('x', 15)}</button>
     </div>
     <div class="modal-body">
       <div class="form-group">
