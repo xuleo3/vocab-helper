@@ -76,9 +76,15 @@ const player = {
   loop: false,
   rangeStart: 0, // 1-based inclusive (0 = full list)
   rangeEnd: 0,   // 1-based inclusive (0 = full list)
+  dockMode: 'compact', // 'compact' | 'expanded' | 'mini'
   token: 0,
   gapTimer: null
 };
+
+export function setFloatingDockMode(mode) {
+  player.dockMode = (mode === 'expanded' || mode === 'mini') ? mode : 'compact';
+  renderFloatingPlayer();
+}
 
 export function resetStudyCard(keepCluster = false) {
   cardState.index = 0;
@@ -483,6 +489,20 @@ export function updatePlayerInlineUI() {
     else if (player.paused) prog.textContent = `已暂停 ${player.idx + 1} / ${player.ids.length}${rTxt}`;
     else prog.textContent = `准备就绪${rTxt}`;
   }
+  if (ids.length) {
+    const i = Math.min(ids.length - 1, Math.max(0, player.idx || 0));
+    const tw = getWord(ids[i]);
+    const isBlind = player.mode === 'wanglu' && !!getState().settings.wangluBlind;
+    const pct = ids.length > 1 ? Math.round((i / (ids.length - 1)) * 100) : 100;
+    const pFill = document.getElementById('fpProgressFill');
+    if (pFill) pFill.style.width = `${pct}%`;
+    const cWord = document.getElementById('fpCompactWord');
+    if (cWord) cWord.textContent = tw && !isBlind ? tw.headword : (isBlind ? '盲听模式' : '准备就绪');
+    const cIdx = document.getElementById('fpCompactIdx');
+    if (cIdx) cIdx.textContent = `${i + 1}/${ids.length}`;
+    const mCnt = document.getElementById('fpMiniCount');
+    if (mCnt) mCnt.textContent = `${i + 1}/${ids.length}`;
+  }
 }
 
 export function renderFloatingPlayer() {
@@ -506,10 +526,56 @@ export function renderFloatingPlayer() {
   const isBlind = isWanglu && !!getState().settings.wangluBlind;
   const hasRange = player.rangeStart > 0 || player.rangeEnd > 0;
   const bounds = activeRangeBounds(ids.length);
+  const pct = ids.length > 1 ? Math.round((idx / (ids.length - 1)) * 100) : 100;
+  const mode = player.dockMode || 'compact';
+
+  if (mode === 'mini') {
+    root.innerHTML = `
+      <div class="floating-player fp-mini" id="floatingPlayer">
+        <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 13)}</button>
+        <button class="fp-mini-label" type="button" data-action="studio-dock-mode" data-mode="compact" title="展开播控条" aria-label="展开播控条">
+          <span id="fpMiniCount">${idx + 1}/${ids.length}</span>
+          ${uiIcon('chevron-up', 13)}
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  if (mode === 'compact') {
+    root.innerHTML = `
+      <div class="floating-player fp-compact" id="floatingPlayer">
+        <div class="fp-progress-track" aria-hidden="true"><div class="fp-progress-fill" id="fpProgressFill" style="width:${pct}%"></div></div>
+        <div class="fp-row fp-compact-row">
+          <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 14)}</button>
+          <button class="fp-word-pill" type="button" data-action="studio-dock-mode" data-mode="expanded" title="点此展开完整播控与进度条">
+            <span class="fp-word-idx" id="fpCompactIdx">${idx + 1}/${ids.length}</span>
+            <span class="fp-word-text" id="fpCompactWord">${w && !isBlind ? esc(w.headword) : (isBlind ? '盲听模式' : '准备就绪')}</span>
+            ${hasRange ? `<span class="fp-range-chip">${bounds.startIdx + 1}-${bounds.endIdx + 1}</span>` : ''}
+          </button>
+          ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
+          <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">跳词</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="expanded" title="展开完整播控" aria-label="展开完整播控">${uiIcon('chevron-up', 14)}</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="mini" title="收起为悬浮球" aria-label="收起为悬浮球">${uiIcon('minus', 14)}</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
 
   root.innerHTML = `
-    <div class="floating-player" id="floatingPlayer">
-      <div class="fp-row">
+    <div class="floating-player fp-expanded" id="floatingPlayer">
+      <div class="fp-row fp-head-row">
+        <span class="fp-txt fp-head-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` · ${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
+        <div class="fp-head-actions">
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="compact" title="收起为精简条" aria-label="收起为精简条">${uiIcon('chevron-down', 14)}</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="mini" title="收起为悬浮球" aria-label="收起为悬浮球">${uiIcon('minus', 14)}</button>
+        </div>
+      </div>
+      <div class="fp-row fp-seek-row">
+        <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
+      </div>
+      <div class="fp-row fp-controls-row">
         <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 14)}</button>
         <button class="fp-btn" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 14)}</button>
         <button class="fp-btn" type="button" data-action="studio-back20" title="往前 20 词">-20</button>
@@ -519,10 +585,6 @@ export function renderFloatingPlayer() {
         ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
         <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">${uiIcon('target', 14)}</button>
         ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">${uiIcon('stop', 12)}</button>` : ''}
-      </div>
-      <div class="fp-row fp-seek-row">
-        <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
-        <span class="fp-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` · ${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
       </div>
     </div>
   `;
@@ -806,15 +868,14 @@ function renderWangluStudioPanel(st) {
   const accent = st.settings.wangluAccent || 'us';
   const blind = !!st.settings.wangluBlind;
   const greenCount = currentBrowseIds.filter((id) => isWangluGreen(id)).length;
+  const accentLabel = accent === 'uk' ? '英音' : (accent === 'alt' ? '英美交替' : '美音');
+  const openAttr = typeof window !== 'undefined' && window.innerWidth <= 820 ? '' : 'open';
 
   return `
-    <div class="card studio-player">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div>
-          <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 专业连续听写台</strong>
-          <div class="muted small">快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿生词 · <code>← / →</code> 上下切换</div>
-        </div>
-        <span class="tag tag-blue" id="studioProgress">准备就绪（按播放或空格开始）</span>
+    <div class="card studio-player studio-player-compact">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 连续听写</strong>
+        <span class="tag tag-blue" id="studioProgress">准备就绪</span>
       </div>
 
       <div class="studio-controls">
@@ -822,45 +883,53 @@ function renderWangluStudioPanel(st) {
         <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
         <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
         <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">${uiIcon('play', 12)} 只听绿色（${greenCount}）</button>
-        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 13)} 清空绿色</button>
+        <button class="btn btn-sm" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
       </div>
 
-      <div class="studio-controls">
-        <label class="muted small">口音
-          <select class="input input-sm" id="wangluAccentSel">
-            <option value="us" ${accent === 'us' ? 'selected' : ''}>标准美音</option>
-            <option value="uk" ${accent === 'uk' ? 'selected' : ''}>标准英音</option>
-            <option value="alt" ${accent === 'alt' ? 'selected' : ''}>英美交替</option>
-          </select>
-        </label>
-        <label class="muted small">每词
-          <select class="input input-sm" id="wangluRepeatSel">
-            ${[1, 2, 3].map((n) => `<option value="${n}" ${repeat === n ? 'selected' : ''}>读 ${n} 遍</option>`).join('')}
-          </select>
-        </label>
-        <label class="muted small">倍速
-          <select class="input input-sm" id="wangluRateSel">
-            ${[0.6, 0.8, 1, 1.2, 1.5].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
-          </select>
-        </label>
-        <label class="muted small">间隔
-          <select class="input input-sm" id="wangluGapSel">
-            ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
-          </select>
-        </label>
-        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
-      </div>
+      <details class="studio-more" ${openAttr}>
+        <summary class="studio-more-summary">
+          <span class="inline-meta">${uiIcon('sliders', 13)} 听写参数与进度（${accentLabel} · ${repeat}遍 · ${rate}x · 间隔${gap}秒${blind ? ' · 盲听' : ''}）</span>
+          <span class="studio-more-chev" aria-hidden="true">${uiIcon('chevron-down', 14)}</span>
+        </summary>
+        <div class="studio-more-body">
+          <div class="studio-controls">
+            <label class="muted small">口音
+              <select class="input input-sm" id="wangluAccentSel">
+                <option value="us" ${accent === 'us' ? 'selected' : ''}>标准美音</option>
+                <option value="uk" ${accent === 'uk' ? 'selected' : ''}>标准英音</option>
+                <option value="alt" ${accent === 'alt' ? 'selected' : ''}>英美交替</option>
+              </select>
+            </label>
+            <label class="muted small">每词
+              <select class="input input-sm" id="wangluRepeatSel">
+                ${[1, 2, 3].map((n) => `<option value="${n}" ${repeat === n ? 'selected' : ''}>读 ${n} 遍</option>`).join('')}
+              </select>
+            </label>
+            <label class="muted small">倍速
+              <select class="input input-sm" id="wangluRateSel">
+                ${[0.6, 0.8, 1, 1.2, 1.5].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
+              </select>
+            </label>
+            <label class="muted small">间隔
+              <select class="input input-sm" id="wangluGapSel">
+                ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
+              </select>
+            </label>
+            <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
+            <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
+            <button class="btn btn-xs" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 12)} 清空绿色</button>
+          </div>
 
-      <div class="studio-seek">
-        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
-        <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
-        <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
-        <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
-        <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
-        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
-      </div>
-      <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('smartphone', 13)} <span>手机下滑后底部常驻悬浮播控坞，随时跳回开头 / -20 / 拖动进度 / A-B 区间循环。</span></div>
+          <div class="studio-seek">
+            <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
+            <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
+            <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
+            <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
+            <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
+          </div>
+          <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('sparkles', 13)} <span>快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿 · <code>← / →</code> 上下切换</span></div>
+        </div>
+      </details>
     </div>
   `;
 }

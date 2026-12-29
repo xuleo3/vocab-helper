@@ -3678,13 +3678,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v415';
+const APP_CACHE_NAME = 'vocab-pro-app-v416';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=415',
-  './dist/app.bundle.js?v=415',
+  './css/app.css?v=416',
+  './dist/app.bundle.js?v=416',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -3913,6 +3913,9 @@ const ICON_PATHS = {
   'skip-back': '<path d="M19 20 9 12l10-8v16Z" fill="currentColor" stroke="none"/><path d="M5 19V5"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'chevron-up': '<path d="m18 15-6-6-6 6"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  minus: '<path d="M5 12h14"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
   sliders: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>',
   layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
@@ -4115,6 +4118,101 @@ function meaningPreview(w, maxLen = 48) {
   const s = w.senses.map((x) => x.meaning).filter(Boolean).join('；');
   return esc(s.length > maxLen ? `${s.slice(0, maxLen)}…` : s);
 }
+
+function reEsc(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatMorphemesRaw(raw) {
+  const text = String(raw || '');
+  const re = /([a-zA-Z]{1,20}-|-[a-zA-Z]{1,20}|[a-zA-Z]{2,20})(\s*[（(][^）)]{1,26}[）)])?|([“「][^”」]{1,24}[”」])|(\s*\+\s*)/g;
+  let out = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > lastIdx) out += esc(text.slice(lastIdx, m.index));
+    if (m[1]) {
+      out += `<mark class="tip-morph">${esc(m[1])}</mark>`;
+      if (m[2]) out += `<span class="tip-gloss">${esc(m[2])}</span>`;
+    } else if (m[3]) {
+      out += `<span class="tip-quote">${esc(m[3])}</span>`;
+    } else if (m[4]) {
+      out += '<span class="tip-plus">+</span>';
+    }
+    lastIdx = re.lastIndex;
+  }
+  if (lastIdx < text.length) out += esc(text.slice(lastIdx));
+  return out;
+}
+
+function formatTakeawayRaw(raw) {
+  const text = String(raw || '');
+  const re = /[“「][^”」]{1,24}[”」]/g;
+  let out = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > lastIdx) out += esc(text.slice(lastIdx, m.index));
+    out += `<span class="tip-quote">${esc(m[0])}</span>`;
+    lastIdx = re.lastIndex;
+  }
+  if (lastIdx < text.length) out += esc(text.slice(lastIdx));
+  return `<span class="tip-takeaway">${out}</span>`;
+}
+
+function formatTipHtml(raw) {
+  let rest = String(raw || '').trim();
+  if (!rest) return '';
+  let html = '';
+  const pm = rest.match(/^(词根记忆|词根助记|词根|构词|合成词|谐音|联想|助记|辨析|记忆)[：:]\s*/);
+  if (pm) {
+    html += `<span class="tip-kind">${esc(pm[1])}</span>`;
+    rest = rest.slice(pm[0].length);
+  }
+  const parts = rest.split(/\s*(?:→|->)\s*/);
+  if (parts.length > 1) {
+    const formatted = parts.map((seg, i) => (i === parts.length - 1 ? formatTakeawayRaw(seg) : formatMorphemesRaw(seg)));
+    html += formatted.join('<span class="tip-arrow" aria-hidden="true">→</span>');
+  } else {
+    html += formatMorphemesRaw(rest);
+  }
+  return html;
+}
+
+function formatCollocationHtml(raw) {
+  const text = String(raw || '').trim();
+  const m = text.match(/^([a-zA-Z0-9'\-\s\.\/~(),?!]+?)(\s+[\u4e00-\u9fff].*)$/);
+  if (m) {
+    return `<strong class="colloc-en">${esc(m[1].trim())}</strong> <span class="colloc-zh">${esc(m[2].trim())}</span>`;
+  }
+  return esc(text);
+}
+
+function formatExampleHtml(rawEx, headword) {
+  const ex = String(rawEx || '');
+  const hw = String(headword || '').trim();
+  if (!hw || !/[a-zA-Z]{2,}/.test(hw) || /\s/.test(hw)) return esc(ex);
+  const stem = hw.length >= 5 && /[ey]$/i.test(hw) ? hw.slice(0, -1) : hw;
+  const re = new RegExp(`\\b${reEsc(stem)}[a-zA-Z]*\\b`, 'gi');
+  let out = '';
+  let lastIdx = 0;
+  let m;
+  while ((m = re.exec(ex)) !== null) {
+    if (m.index > lastIdx) out += esc(ex.slice(lastIdx, m.index));
+    out += `<mark class="ex-hit">${esc(m[0])}</mark>`;
+    lastIdx = re.lastIndex;
+  }
+  if (lastIdx === 0) return esc(ex);
+  if (lastIdx < ex.length) out += esc(ex.slice(lastIdx));
+  return out;
+}
+
+function formatFamilyChipHtml(raw) {
+  const text = String(raw || '').trim();
+  const m = text.match(/^([a-zA-Z\-]+)(\s+.+)$/);
+  if (m) return `<strong>${esc(m[1])}</strong>${esc(m[2])}`;
+  return esc(text);
+}
 function renderWordDetails(w) {
   if (!w) return '';
   let h = '';
@@ -4128,7 +4226,7 @@ function renderWordDetails(w) {
       h += '<div class="sense-item">';
       h += `<div class="sense-mean">${senses.length > 1 ? `<span class="sense-no">${i + 1}</span>` : ''}${esc(s.meaning || '')}</div>`;
       if (s.examples && s.examples.length) {
-        h += `<ul class="examples">${s.examples.map((ex) => `<li><div class="example-row"><span>${esc(ex)}</span>${speakTextBtn(ex, 'btn-xs', '朗读例句')}</div></li>`).join('')}</ul>`;
+        h += `<ul class="examples">${s.examples.map((ex) => `<li><div class="example-row"><span>${formatExampleHtml(ex, w.headword)}</span>${speakTextBtn(ex, 'btn-xs', '朗读例句')}</div></li>`).join('')}</ul>`;
       }
       h += '</div>';
     });
@@ -4139,15 +4237,15 @@ function renderWordDetails(w) {
       const m = String(c).match(/^([a-zA-Z0-9'\-\s\.\/~]+)/);
       const enPart = m && m[1] ? m[1].replace(/~/g, w.headword || '').trim() : '';
       const btn = enPart && /[a-zA-Z]{2,}/.test(enPart) ? speakTextBtn(enPart, 'btn-xs', '朗读词组') : '';
-      return `<li><div class="example-row"><span>${esc(c)}</span>${btn}</div></li>`;
+      return `<li><div class="example-row"><span>${formatCollocationHtml(c)}</span>${btn}</div></li>`;
     }).join('')}</ul></div>`;
   }
   const cleanTips = (w.tips || []).filter((t) => String(t || '').trim().length >= 3);
   if (cleanTips.length) {
-    h += `<div class="detail-block"><div class="detail-label">${uiIcon('lightbulb', 14)} 词根 / 助记注释</div><ul class="plain-list">${cleanTips.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+    h += `<div class="detail-block tip-callout"><div class="detail-label">${uiIcon('lightbulb', 14)} 词根 / 助记注释</div><ul class="tip-list">${cleanTips.map((t) => `<li>${formatTipHtml(t)}</li>`).join('')}</ul></div>`;
   }
   if (w.family && w.family.length) {
-    h += `<div class="detail-block"><div class="detail-label">${uiIcon('layers', 14)} 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${esc(item)}</span>`).join('')}</div></div>`;
+    h += `<div class="detail-block"><div class="detail-label">${uiIcon('layers', 14)} 同根词 / 派生词族</div><div class="chips">${w.family.map((item) => `<span class="chip chip-sm">${formatFamilyChipHtml(item)}</span>`).join('')}</div></div>`;
   }
   if (w.exchange) {
     h += `<div class="detail-block"><div class="detail-label">${uiIcon('type', 14)} 词形变化</div><div class="muted small">${esc(w.exchange)}</div></div>`;
@@ -4769,9 +4867,14 @@ const player = {
   loop: false,
   rangeStart: 0, // 1-based inclusive (0 = full list)
   rangeEnd: 0,   // 1-based inclusive (0 = full list)
+  dockMode: 'compact', // 'compact' | 'expanded' | 'mini'
   token: 0,
   gapTimer: null
 };
+function setFloatingDockMode(mode) {
+  player.dockMode = (mode === 'expanded' || mode === 'mini') ? mode : 'compact';
+  renderFloatingPlayer();
+}
 function resetStudyCard(keepCluster = false) {
   cardState.index = 0;
   cardState.flipped = false;
@@ -5161,6 +5264,20 @@ function updatePlayerInlineUI() {
     else if (player.paused) prog.textContent = `已暂停 ${player.idx + 1} / ${player.ids.length}${rTxt}`;
     else prog.textContent = `准备就绪${rTxt}`;
   }
+  if (ids.length) {
+    const i = Math.min(ids.length - 1, Math.max(0, player.idx || 0));
+    const tw = getWord(ids[i]);
+    const isBlind = player.mode === 'wanglu' && !!getState().settings.wangluBlind;
+    const pct = ids.length > 1 ? Math.round((i / (ids.length - 1)) * 100) : 100;
+    const pFill = document.getElementById('fpProgressFill');
+    if (pFill) pFill.style.width = `${pct}%`;
+    const cWord = document.getElementById('fpCompactWord');
+    if (cWord) cWord.textContent = tw && !isBlind ? tw.headword : (isBlind ? '盲听模式' : '准备就绪');
+    const cIdx = document.getElementById('fpCompactIdx');
+    if (cIdx) cIdx.textContent = `${i + 1}/${ids.length}`;
+    const mCnt = document.getElementById('fpMiniCount');
+    if (mCnt) mCnt.textContent = `${i + 1}/${ids.length}`;
+  }
 }
 function renderFloatingPlayer() {
   const root = document.getElementById('floatingRoot');
@@ -5183,10 +5300,56 @@ function renderFloatingPlayer() {
   const isBlind = isWanglu && !!getState().settings.wangluBlind;
   const hasRange = player.rangeStart > 0 || player.rangeEnd > 0;
   const bounds = activeRangeBounds(ids.length);
+  const pct = ids.length > 1 ? Math.round((idx / (ids.length - 1)) * 100) : 100;
+  const mode = player.dockMode || 'compact';
+
+  if (mode === 'mini') {
+    root.innerHTML = `
+      <div class="floating-player fp-mini" id="floatingPlayer">
+        <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 13)}</button>
+        <button class="fp-mini-label" type="button" data-action="studio-dock-mode" data-mode="compact" title="展开播控条" aria-label="展开播控条">
+          <span id="fpMiniCount">${idx + 1}/${ids.length}</span>
+          ${uiIcon('chevron-up', 13)}
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  if (mode === 'compact') {
+    root.innerHTML = `
+      <div class="floating-player fp-compact" id="floatingPlayer">
+        <div class="fp-progress-track" aria-hidden="true"><div class="fp-progress-fill" id="fpProgressFill" style="width:${pct}%"></div></div>
+        <div class="fp-row fp-compact-row">
+          <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 14)}</button>
+          <button class="fp-word-pill" type="button" data-action="studio-dock-mode" data-mode="expanded" title="点此展开完整播控与进度条">
+            <span class="fp-word-idx" id="fpCompactIdx">${idx + 1}/${ids.length}</span>
+            <span class="fp-word-text" id="fpCompactWord">${w && !isBlind ? esc(w.headword) : (isBlind ? '盲听模式' : '准备就绪')}</span>
+            ${hasRange ? `<span class="fp-range-chip">${bounds.startIdx + 1}-${bounds.endIdx + 1}</span>` : ''}
+          </button>
+          ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
+          <button class="fp-btn" type="button" data-action="studio-jump-modal" title="指定跳词或 A-B 区间循环">跳词</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="expanded" title="展开完整播控" aria-label="展开完整播控">${uiIcon('chevron-up', 14)}</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="mini" title="收起为悬浮球" aria-label="收起为悬浮球">${uiIcon('minus', 14)}</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
 
   root.innerHTML = `
-    <div class="floating-player" id="floatingPlayer">
-      <div class="fp-row">
+    <div class="floating-player fp-expanded" id="floatingPlayer">
+      <div class="fp-row fp-head-row">
+        <span class="fp-txt fp-head-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` · ${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
+        <div class="fp-head-actions">
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="compact" title="收起为精简条" aria-label="收起为精简条">${uiIcon('chevron-down', 14)}</button>
+          <button class="fp-btn fp-icon-only" type="button" data-action="studio-dock-mode" data-mode="mini" title="收起为悬浮球" aria-label="收起为悬浮球">${uiIcon('minus', 14)}</button>
+        </div>
+      </div>
+      <div class="fp-row fp-seek-row">
+        <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
+      </div>
+      <div class="fp-row fp-controls-row">
         <button class="fp-btn primary" type="button" data-action="studio-toggle" aria-label="${player.playing ? '暂停' : '播放'}">${uiIcon(player.playing ? 'pause' : 'play', 14)}</button>
         <button class="fp-btn" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 14)}</button>
         <button class="fp-btn" type="button" data-action="studio-back20" title="往前 20 词">-20</button>
@@ -5196,10 +5359,6 @@ function renderFloatingPlayer() {
         ${isWanglu && w ? `<button class="fp-btn ${isGreen ? 'green' : ''}" type="button" data-action="wanglu-green" data-wid="${esc(w.id)}" title="标绿 (G)" aria-label="${isGreen ? '取消标绿' : '标绿'}"><span class="green-dot" aria-hidden="true"></span></button>` : ''}
         <button class="fp-btn" type="button" data-action="studio-locate" title="定位当前词">${uiIcon('target', 14)}</button>
         ${active ? `<button class="fp-btn" type="button" data-action="studio-stop" title="停止">${uiIcon('stop', 12)}</button>` : ''}
-      </div>
-      <div class="fp-row fp-seek-row">
-        <input type="range" id="fpSeek" min="1" max="${Math.max(1, ids.length)}" value="${idx + 1}" step="1" aria-label="快速跳转进度条">
-        <span class="fp-txt" id="fpSeekLabel">${idx + 1}/${ids.length}${w && !isBlind ? ` ${esc(w.headword)}` : ''}${hasRange ? ` · ${bounds.startIdx + 1}-${bounds.endIdx + 1}` : ''}</span>
       </div>
     </div>
   `;
@@ -5483,15 +5642,14 @@ function renderWangluStudioPanel(st) {
   const accent = st.settings.wangluAccent || 'us';
   const blind = !!st.settings.wangluBlind;
   const greenCount = currentBrowseIds.filter((id) => isWangluGreen(id)).length;
+  const accentLabel = accent === 'uk' ? '英音' : (accent === 'alt' ? '英美交替' : '美音');
+  const openAttr = typeof window !== 'undefined' && window.innerWidth <= 820 ? '' : 'open';
 
   return `
-    <div class="card studio-player">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div>
-          <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 专业连续听写台</strong>
-          <div class="muted small">快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿生词 · <code>← / →</code> 上下切换</div>
-        </div>
-        <span class="tag tag-blue" id="studioProgress">准备就绪（按播放或空格开始）</span>
+    <div class="card studio-player studio-player-compact">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <strong class="inline-meta">${uiIcon('headphones', 15)} 王陆语料库 · 连续听写</strong>
+        <span class="tag tag-blue" id="studioProgress">准备就绪</span>
       </div>
 
       <div class="studio-controls">
@@ -5499,45 +5657,53 @@ function renderWangluStudioPanel(st) {
         <button class="btn btn-sm" type="button" data-action="studio-pause">${uiIcon('pause', 12)} 暂停</button>
         <button class="btn btn-sm" type="button" data-action="studio-stop">${uiIcon('stop', 11)} 停止</button>
         <button class="btn btn-sm btn-soft" type="button" id="wangluGreenPlayBtn" data-action="wanglu-play-green">${uiIcon('play', 12)} 只听绿色（${greenCount}）</button>
-        <button class="btn btn-sm" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 13)} 清空绿色</button>
+        <button class="btn btn-sm" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
       </div>
 
-      <div class="studio-controls">
-        <label class="muted small">口音
-          <select class="input input-sm" id="wangluAccentSel">
-            <option value="us" ${accent === 'us' ? 'selected' : ''}>标准美音</option>
-            <option value="uk" ${accent === 'uk' ? 'selected' : ''}>标准英音</option>
-            <option value="alt" ${accent === 'alt' ? 'selected' : ''}>英美交替</option>
-          </select>
-        </label>
-        <label class="muted small">每词
-          <select class="input input-sm" id="wangluRepeatSel">
-            ${[1, 2, 3].map((n) => `<option value="${n}" ${repeat === n ? 'selected' : ''}>读 ${n} 遍</option>`).join('')}
-          </select>
-        </label>
-        <label class="muted small">倍速
-          <select class="input input-sm" id="wangluRateSel">
-            ${[0.6, 0.8, 1, 1.2, 1.5].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
-          </select>
-        </label>
-        <label class="muted small">间隔
-          <select class="input input-sm" id="wangluGapSel">
-            ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
-          </select>
-        </label>
-        <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
-        <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
-      </div>
+      <details class="studio-more" ${openAttr}>
+        <summary class="studio-more-summary">
+          <span class="inline-meta">${uiIcon('sliders', 13)} 听写参数与进度（${accentLabel} · ${repeat}遍 · ${rate}x · 间隔${gap}秒${blind ? ' · 盲听' : ''}）</span>
+          <span class="studio-more-chev" aria-hidden="true">${uiIcon('chevron-down', 14)}</span>
+        </summary>
+        <div class="studio-more-body">
+          <div class="studio-controls">
+            <label class="muted small">口音
+              <select class="input input-sm" id="wangluAccentSel">
+                <option value="us" ${accent === 'us' ? 'selected' : ''}>标准美音</option>
+                <option value="uk" ${accent === 'uk' ? 'selected' : ''}>标准英音</option>
+                <option value="alt" ${accent === 'alt' ? 'selected' : ''}>英美交替</option>
+              </select>
+            </label>
+            <label class="muted small">每词
+              <select class="input input-sm" id="wangluRepeatSel">
+                ${[1, 2, 3].map((n) => `<option value="${n}" ${repeat === n ? 'selected' : ''}>读 ${n} 遍</option>`).join('')}
+              </select>
+            </label>
+            <label class="muted small">倍速
+              <select class="input input-sm" id="wangluRateSel">
+                ${[0.6, 0.8, 1, 1.2, 1.5].map((x) => `<option value="${x}" ${rate === x ? 'selected' : ''}>${x}x</option>`).join('')}
+              </select>
+            </label>
+            <label class="muted small">间隔
+              <select class="input input-sm" id="wangluGapSel">
+                ${[0, 0.5, 1, 1.5, 2, 3, 5].map((x) => `<option value="${x}" ${gap === x ? 'selected' : ''}>${x}秒</option>`).join('')}
+              </select>
+            </label>
+            <label class="check small"><input type="checkbox" id="wangluBlindToggle" ${blind ? 'checked' : ''}> ${uiIcon('eye-off', 13)} 盲听遮词</label>
+            <label class="check small"><input type="checkbox" id="studioLoop" ${player.loop ? 'checked' : ''}> ${uiIcon('repeat', 13)} 循环单元</label>
+            <button class="btn btn-xs" type="button" data-action="wanglu-green-clear">${uiIcon('trash', 12)} 清空绿色</button>
+          </div>
 
-      <div class="studio-seek">
-        <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
-        <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
-        <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
-        <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
-        <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
-        <button class="btn btn-xs btn-soft" type="button" data-action="studio-jump-modal">${uiIcon('target', 12)} 跳词/区间</button>
-      </div>
-      <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('smartphone', 13)} <span>手机下滑后底部常驻悬浮播控坞，随时跳回开头 / -20 / 拖动进度 / A-B 区间循环。</span></div>
+          <div class="studio-seek">
+            <button class="btn btn-xs" type="button" data-action="studio-home" title="回到第 1 词">${uiIcon('skip-back', 12)} 开头</button>
+            <button class="btn btn-xs" type="button" data-action="studio-back20" title="往前退 20 词">-20</button>
+            <input type="range" id="studioSeek" min="1" max="${Math.max(1, currentBrowseIds.length)}" value="1" step="1">
+            <span class="muted small" id="studioSeekLabel">拖动选择起点</span>
+            <span class="tag tag-amber" id="studioRangeBadge" style="display:none"></span>
+          </div>
+          <div class="muted small inline-meta" style="margin-top:8px">${uiIcon('sparkles', 13)} <span>快捷键：<code>空格</code> 暂停/继续 · <code>G</code> 标绿 · <code>← / →</code> 上下切换</span></div>
+        </div>
+      </details>
     </div>
   `;
 }
@@ -6604,6 +6770,7 @@ function openEditWordModal(wid, rerender) {
   });
 }
 
+exports.setFloatingDockMode = setFloatingDockMode;
 exports.resetStudyCard = resetStudyCard;
 exports.stopContinuousPlayer = stopContinuousPlayer;
 exports.isPlayerActive = isPlayerActive;
@@ -9052,7 +9219,7 @@ function renderSettings() {
 
   return `
     <div class="page-head">
-      <h1>设置中心 <span class="tag tag-blue">v4.1.5</span></h1>
+      <h1>设置中心 <span class="tag tag-blue">v4.1.6</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
@@ -9576,7 +9743,7 @@ const { isTypingTarget } = __req("src/core/utils.js");
 const { closeModal, modal, toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");const { renderDashboard } = __req("src/views/dashboard.js");
 const { renderBooks, openImportModal, confirmDeleteBook } = __req("src/views/books.js");
-const { renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer, startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer, startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal, setClusterTab, setClusterPage, startClusterCards, startClusterQuiz, openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal, toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage, startUnitAudioCache, cancelUnitAudioCache, checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark, setCardPracticeDir, checkCardPractice, speakCurrentCard, openWordModal, openEditWordModal } = __req("src/views/study.js");
+const { renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer, startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer, startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal, setFloatingDockMode, setClusterTab, setClusterPage, startClusterCards, startClusterQuiz, openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal, toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage, startUnitAudioCache, cancelUnitAudioCache, checkDictationRow, moveActiveRow, cardFlip, cardMove, cardMark, setCardPracticeDir, checkCardPractice, speakCurrentCard, openWordModal, openEditWordModal } = __req("src/views/study.js");
 const { renderTest, afterTestRender, getActiveQuiz, buildQuiz, startConfiguredTest, submitQuizAnswer, acceptQuizAnswer, graduateCurrentQuizWord, moveQuizQuestion, finishQuiz, retestQuizWrong, launchErrorBookQuiz, launchErrorBookUnitQuiz, launchSrsDueQuiz } = __req("src/views/test.js");
 const { renderErrors, openErrorBookModal, openFrequentModal, openImportantModal, handleClearErrorBook, handleRemoveErrorWord, handleGraduateErrorWord, handleReopenErrorWord, handleRemoveFrequent, handleRemoveImportant } = __req("src/views/errors.js");
 const { renderScene, afterSceneRender, handleSceneAction, handleSceneEnterKey } = __req("src/views/scene.js");
@@ -9930,6 +10097,7 @@ function dispatchAction(action, el) {
     case 'studio-toggle': toggleContinuousPlayer(); break;
     case 'studio-prev': stepContinuousPlayer(-1); break;
     case 'studio-next': stepContinuousPlayer(1); break;
+    case 'studio-dock-mode': setFloatingDockMode(el.dataset.mode); break;
     case 'wanglu-play-green': startContinuousPlayer('wanglu', { greenOnly: true }); break;
     case 'wanglu-green': toggleWangluGreenInPlace(el.dataset.wid); break;
     case 'wanglu-green-clear': clearUnitWangluGreen(render); break;

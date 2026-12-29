@@ -22,6 +22,7 @@ import {
   renderStudy, afterStudyRender, resetStudyCard, stopContinuousPlayer,
   startContinuousPlayer, pauseContinuousPlayer, toggleContinuousPlayer, stepContinuousPlayer,
   startPlayerFromIndex, jumpContinuousPlayer, locateCurrentPlayerRow, openJumpRangeModal,
+  setFloatingDockMode,
   setClusterTab, setClusterPage, startClusterCards, startClusterQuiz,
   openCreateClusterModal, openEditClusterModal, openDeleteClusterConfirm, openAddToClusterModal,
   toggleWangluGreenInPlace, clearUnitWangluGreen, setBrowsePage,
@@ -400,6 +401,7 @@ function dispatchAction(action, el) {
     case 'studio-toggle': toggleContinuousPlayer(); break;
     case 'studio-prev': stepContinuousPlayer(-1); break;
     case 'studio-next': stepContinuousPlayer(1); break;
+    case 'studio-dock-mode': setFloatingDockMode(el.dataset.mode); break;
     case 'wanglu-play-green': startContinuousPlayer('wanglu', { greenOnly: true }); break;
     case 'wanglu-green': toggleWangluGreenInPlace(el.dataset.wid); break;
     case 'wanglu-green-clear': clearUnitWangluGreen(render); break;

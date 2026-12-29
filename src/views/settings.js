@@ -35,7 +35,7 @@ export function renderSettings() {
 
   return `
     <div class="page-head">
-      <h1>设置中心 <span class="tag tag-blue">v4.1.5</span></h1>
+      <h1>设置中心 <span class="tag tag-blue">v4.1.6</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
