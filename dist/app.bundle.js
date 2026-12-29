@@ -2520,15 +2520,112 @@ const NEURAL_VOICES = [
 const DEFAULT_CLOUD_ORIGIN = 'https://vocab-helper-blond.vercel.app';
 const IDB_NAME = 'vocab_pro_audio_v1';
 const IDB_STORE = 'clips';
+const CACHED_VOICES_KEY = 'vocab_pro_cached_voices_v1';
 const MAX_MEM_LRU = 80;
+// 44-byte silent WAV data URI used once to unlock mobile Audio playback inside first user gesture
+const SILENT_WAV_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 // Runtime state
 let localTtsAvailable = false;
 let localCacheStats = { files: 0, bytes: 0 };
+let clientCacheCount = 0;
 let lanUrls = [];
 let cloudTtsFailed = false;
 let cloudTtsChecked = false;
 let activeEngineLabel = '检测中…';
+let sharedAudio = null;
+let audioUnlocked = false;
+
+function getSharedAudio() {
+  if (typeof Audio === 'undefined') return null;
+  if (!sharedAudio) {
+    sharedAudio = new Audio();
+    sharedAudio.preload = 'auto';
+    try {
+      sharedAudio.playsInline = true;
+      sharedAudio.setAttribute('playsinline', '');
+      sharedAudio.setAttribute('webkit-playsinline', '');
+    } catch (e) {}
+  }
+  return sharedAudio;
+}
+
+function unlockMobileAudio() {
+  if (audioUnlocked) return;
+  const a = getSharedAudio();
+  if (!a) return;
+  audioUnlocked = true;
+  try {
+    if (!a.src || a.paused) {
+      a.muted = true;
+      a.src = SILENT_WAV_URI;
+      const p = a.play();
+      if (p && p.then) {
+        p.then(() => {
+          try { a.pause(); a.muted = false; } catch (e) {}
+        }).catch(() => {
+          audioUnlocked = false;
+          try { a.muted = false; } catch (e) {}
+        });
+      } else {
+        a.muted = false;
+      }
+    }
+  } catch (e) {
+    audioUnlocked = false;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  const onFirstGesture = () => {
+    unlockMobileAudio();
+    if (audioUnlocked) {
+      document.removeEventListener('pointerdown', onFirstGesture, true);
+      document.removeEventListener('touchstart', onFirstGesture, true);
+      document.removeEventListener('click', onFirstGesture, true);
+    }
+  };
+  document.addEventListener('pointerdown', onFirstGesture, true);
+  document.addEventListener('touchstart', onFirstGesture, true);
+  document.addEventListener('click', onFirstGesture, true);
+}
+
+function getCachedVoiceIds() {
+  try {
+    const raw = localStorage.getItem(CACHED_VOICES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === 'string' && x) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function rememberCachedVoice(voiceId) {
+  if (!voiceId) return;
+  try {
+    const cur = getCachedVoiceIds();
+    if (!cur.includes(voiceId)) {
+      cur.unshift(voiceId);
+      localStorage.setItem(CACHED_VOICES_KEY, JSON.stringify(cur.slice(0, 16)));
+    }
+  } catch (e) {}
+}
+
+function clearCachedVoiceIds() {
+  try { localStorage.removeItem(CACHED_VOICES_KEY); } catch (e) {}
+}
+
+function readBlobAsArrayBuffer(blob) {
+  if (blob && typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('读取文件片段失败'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
 
 function getCloudTtsApi() {
   const custom = (getState().settings && getState().settings.cloudOrigin) || '';
@@ -2612,10 +2709,19 @@ async function clearClientAudioCache() {
       } catch (e) { resolve(); }
     });
   }
+  clearCachedVoiceIds();
+  clientCacheCount = 0;
   if (localTtsAvailable) {
     try { await fetch('/api/tts/clear-cache', { method: 'POST' }); } catch (e) {}
     await probeCapabilities();
+  } else {
+    notifyStatus();
   }
+}
+async function refreshClientAudioStatus() {
+  clientCacheCount = await getClientAudioCacheCount();
+  notifyStatus();
+  return clientCacheCount;
 }
 async function getClientAudioCacheCount() {
   const db = await openDb();
@@ -2763,15 +2869,19 @@ function onSpeakingChange(fn) {
 function getVoiceStatus() {
   const settings = getState().settings || {};
   const eng = settings.voiceEngine || 'auto';
+  const offlineReady = localTtsAvailable || clientCacheCount > 0;
   let label = activeEngineLabel;
   if (eng === 'browser') label = '浏览器优选语音';
   else if (eng === 'dict') label = '词典原声 + 神经语音';
   else if (localTtsAvailable) label = '微软神经语音 · 本地高清';
+  else if (clientCacheCount > 0) label = `离线神经语音 · ${clientCacheCount} 词`;
   else if (!cloudTtsFailed) label = '神经语音 + 词典原声';
   else label = '词典真人原声';
   return {
     localTtsAvailable,
     localCacheStats,
+    clientCacheCount,
+    offlineReady,
     lanUrls: lanUrls.slice(),
     cloudTtsAvailable: !cloudTtsFailed,
     engine: eng,
@@ -2803,6 +2913,10 @@ async function probeCapabilities() {
     activeEngineLabel = '神经语音 + 词典原声';
   }
   notifyStatus();
+  getClientAudioCacheCount().then((cnt) => {
+    clientCacheCount = cnt;
+    notifyStatus();
+  }).catch(() => {});
 
   // Fast background reachability check for cloud /api/tts when not running local server
   // so mainland China users without VPN fall back to Youdao (0.27s) with zero freeze!
@@ -2842,6 +2956,32 @@ async function fetchWithTimeout(url, ms, signal) {
   }
 }
 
+async function findCachedFallbackVoice(text, primaryVoiceId) {
+  const accentPrefix = String(primaryVoiceId || 'en-US').slice(0, 5);
+  const candidates = [];
+  const add = (v) => {
+    if (v && v !== primaryVoiceId && !candidates.includes(v)) candidates.push(v);
+  };
+  const stored = getCachedVoiceIds();
+  stored.filter((v) => v.startsWith(accentPrefix)).forEach(add);
+  stored.forEach(add);
+  add('en-US-AvaNeural');
+  add('en-US-AndrewNeural');
+  add('en-GB-SoniaNeural');
+  add('en-GB-RyanNeural');
+
+  for (const v of candidates) {
+    const k = `neural::${v}::${text}`;
+    if (memLru.has(k)) return { url: memLru.get(k).url, source: 'cache-fallback' };
+    const b = await idbGet(k);
+    if (b) {
+      rememberCachedVoice(v);
+      return { url: putMemLru(k, b), source: 'idb-fallback' };
+    }
+  }
+  return null;
+}
+
 async function getNeuralBlob(text, voiceId, signal) {
   const key = `neural::${voiceId}::${text}`;
   if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache' };
@@ -2851,12 +2991,20 @@ async function getNeuralBlob(text, voiceId, signal) {
     return { url: putMemLru(key, cachedBlob), source: 'idb' };
   }
 
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  if (!localTtsAvailable && (isOffline || cloudTtsFailed)) {
+    const fb = await findCachedFallbackVoice(text, voiceId);
+    if (fb) return fb;
+  }
+
   // Try local server.py /api/tts first
   if (localTtsAvailable) {
     try {
       const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
       const blob = await fetchWithTimeout(url, 8000, signal);
       idbPut(key, blob);
+      rememberCachedVoice(voiceId);
       return { url: putMemLru(key, blob), source: 'local-neural' };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
@@ -2864,21 +3012,21 @@ async function getNeuralBlob(text, voiceId, signal) {
   }
 
   // Try Cloud /api/tts if not on localhost or local failed
-  if (!cloudTtsFailed) {
+  if (!cloudTtsFailed && !isOffline) {
     try {
       const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
       const blob = await fetchWithTimeout(url, 3500, signal);
       idbPut(key, blob);
+      rememberCachedVoice(voiceId);
       return { url: putMemLru(key, blob), source: 'cloud-neural' };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
-      // Avoid repeated 3.5s delays on networks where Vercel is unreachable
       cloudTtsFailed = true;
       notifyStatus();
     }
   }
 
-  return null;
+  return await findCachedFallbackVoice(text, voiceId);
 }
 
 function youdaoUrl(text, accent) {
@@ -2889,9 +3037,16 @@ function youdaoUrl(text, accent) {
 function playAudioUrl(url, rate, mySeq) {
   return new Promise((resolve, reject) => {
     if (mySeq !== genSeq) { resolve(false); return; }
-    const a = new Audio(url);
+    const a = getSharedAudio() || new Audio();
     activeAudio = a;
-    a.preload = 'auto';
+    try {
+      a.onended = null;
+      a.onerror = null;
+      a.pause();
+      a.muted = false;
+      a.src = url;
+      a.preload = 'auto';
+    } catch (e) {}
     try {
       a.preservesPitch = true;
       a.mozPreservesPitch = true;
@@ -3211,7 +3366,7 @@ async function importVoicePackFile(file, onProgress = null) {
   if (!db) throw new Error('当前浏览器不支持 IndexedDB 离线语音存储');
 
   if (file.size < 16) throw new Error('离线语音包文件损坏或为空');
-  const prefixBuf = await file.slice(0, 8).arrayBuffer();
+  const prefixBuf = await readBlobAsArrayBuffer(file.slice(0, 8));
   const prefixBytes = new Uint8Array(prefixBuf);
   const magic = String.fromCharCode(prefixBytes[0], prefixBytes[1], prefixBytes[2], prefixBytes[3]);
   if (magic !== 'VPK1') throw new Error('不是有效的 .vpack 离线语音包文件');
@@ -3221,7 +3376,8 @@ async function importVoicePackFile(file, onProgress = null) {
     throw new Error('语音包文件头格式异常');
   }
 
-  const headerText = await file.slice(8, 8 + headerLen).text();
+  const headerBuf = await readBlobAsArrayBuffer(file.slice(8, 8 + headerLen));
+  const headerText = new TextDecoder('utf-8').decode(headerBuf);
   const header = JSON.parse(headerText);
   const voice = String(header.voice || 'en-US-AvaNeural');
   const book = String(header.book || '');
@@ -3243,7 +3399,7 @@ async function importVoicePackFile(file, onProgress = null) {
       throw new Error('语音包数据不完整，请重新传输后再导入');
     }
 
-    const sliceBuf = await file.slice(offset, offset + batchBytes).arrayBuffer();
+    const sliceBuf = await readBlobAsArrayBuffer(file.slice(offset, offset + batchBytes));
     offset += batchBytes;
 
     await new Promise((resolve, reject) => {
@@ -3271,11 +3427,15 @@ async function importVoicePackFile(file, onProgress = null) {
     }
   }
 
+  rememberCachedVoice(voice);
+  clientCacheCount = await getClientAudioCacheCount();
+  notifyStatus();
   return { voice, book, total, imported };
 }
 
 exports.resetCloudProbe = resetCloudProbe;
 exports.clearClientAudioCache = clearClientAudioCache;
+exports.refreshClientAudioStatus = refreshClientAudioStatus;
 exports.getClientAudioCacheCount = getClientAudioCacheCount;
 exports.normalizeSpeechText = normalizeSpeechText;
 exports.pickBestBrowserVoice = pickBestBrowserVoice;
@@ -3518,13 +3678,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v413';
+const APP_CACHE_NAME = 'vocab-pro-app-v414';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=413',
-  './dist/app.bundle.js?v=413',
+  './css/app.css?v=414',
+  './dist/app.bundle.js?v=414',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -8875,7 +9035,7 @@ exports.downloadCheckinByIdx = downloadCheckinByIdx;
 // ============================================================
 const { getState, setSettings, exportFullBackup, importFullBackup, resetAll } = __req("src/core/store.js");
 const { exportSceneSyncObject, mergeSceneSyncObject } = __req("src/core/sceneStore.js");
-const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities, importVoicePackFile } = __req("src/core/speech.js");
+const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities, importVoicePackFile, refreshClientAudioStatus } = __req("src/core/speech.js");
 const { getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync } = __req("src/core/cloud.js");
 const { PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall } = __req("src/core/pwa.js");
 const { esc, downloadBlob, formatBytes } = __req("src/core/utils.js");
@@ -8939,11 +9099,13 @@ function renderSettings() {
     <div class="card form-card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <div>
-          <span class="tag ${vStatus.localTtsAvailable ? 'tag-green' : 'tag-blue'}">${esc(vStatus.label)}</span>
+          <span class="tag ${vStatus.localTtsAvailable || vStatus.offlineReady ? 'tag-green' : 'tag-blue'}">${esc(vStatus.label)}</span>
           <div class="muted small" style="margin-top:4px">
             ${vStatus.localTtsAvailable
               ? `本地 Python 微软神经网络引擎已连接，已磁盘缓存 ${vStatus.localCacheStats.files} 条音频（${formatBytes(vStatus.localCacheStats.bytes)}），二次播放 0ms 且断网可用。`
-              : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。'}
+              : (vStatus.clientCacheCount > 0
+                ? `已从离线语音包 / 本地缓存加载 ${vStatus.clientCacheCount} 条微软神经网络语音，出门免 VPN 与断网均可直接播报。`
+                : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。')}
           </div>
         </div>
         <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">${uiIcon('play', 13)} 试听当前标准音色</button>
@@ -9008,11 +9170,14 @@ function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
-        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">${uiIcon('package', 13)} 导入离线语音包 (.vpack)</button>
+        <label class="btn btn-xs btn-primary file-btn">
+          ${uiIcon('package', 13)} 导入离线语音包 (.vpack)
+          <input type="file" id="vpackFileInput" multiple aria-label="选择离线语音包 (.vpack)">
+        </label>
         <button class="btn btn-xs" type="button" data-action="clear-audio-cache">${uiIcon('trash', 13)} 清理语音缓存</button>
       </div>
       <div class="muted small" id="vpackImportProg" style="margin-top:6px">
-        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
+        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此选择文件即可把整本微软神经美音存进手机永久离线听（支持一次多选）。
       </div>
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
@@ -9105,7 +9270,10 @@ function renderSettings() {
     <div class="card form-card">
       <div class="btn-row tight" style="margin-bottom:14px">
         <button class="btn" type="button" data-action="export-data">${uiIcon('download', 14)} 导出全量备份（含看图）</button>
-        <button class="btn" type="button" data-action="import-data">${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）</button>
+        <label class="btn file-btn">
+          ${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）
+          <input type="file" id="backupFileInput" accept=".json,application/json" aria-label="选择 JSON 备份文件">
+        </label>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:12px">
         <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">${uiIcon('trash', 14)} 清空全部学习进度</button>
@@ -9158,6 +9326,65 @@ function afterSettingsRender(rerender) {
     const info = document.getElementById('audioCacheInfo');
     if (info) info.textContent = `浏览器已离线缓存 ${cnt} 条高清语音片段`;
   });
+
+  // Direct DOM-mounted file inputs for 100% reliable mobile PWA / Safari / Android OEM file picking
+  const vpackInput = document.getElementById('vpackFileInput');
+  if (vpackInput) {
+    vpackInput.addEventListener('change', async () => {
+      const files = Array.from(vpackInput.files || []);
+      vpackInput.value = '';
+      if (!files.length) return;
+      const progEl = document.getElementById('vpackImportProg');
+      let totalImported = 0;
+      let lastVoice = '';
+      try {
+        for (let idx = 0; idx < files.length; idx++) {
+          const f = files[idx];
+          const prefix = files.length > 1 ? `[${idx + 1}/${files.length}] ` : '';
+          if (progEl) progEl.textContent = `${prefix}正在解析「${f.name}」…`;
+          if (idx === 0) toast('正在导入离线语音包…');
+          const res = await importVoicePackFile(f, (p) => {
+            const elProg = document.getElementById('vpackImportProg');
+            if (elProg) elProg.textContent = `${prefix}正在写入手机离线存储：${p.done} / ${p.total} 条…`;
+          });
+          totalImported += res.imported || 0;
+          lastVoice = res.voice || lastVoice;
+          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
+            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
+            else setSettings({ voiceId: res.voice });
+          }
+        }
+        await refreshClientAudioStatus();
+        toast(`已导入 ${totalImported} 条微软神经语音${lastVoice ? `（${lastVoice}）` : ''}，出门免 VPN 离线可听`, 'success', 4500);
+        rerender();
+      } catch (e) {
+        const elProg = document.getElementById('vpackImportProg');
+        if (elProg) elProg.textContent = `导入失败：${e.message}`;
+        toast(`导入失败：${e.message}`, 'error', 4200);
+      }
+    });
+  }
+
+  const backupInput = document.getElementById('backupFileInput');
+  if (backupInput) {
+    backupInput.addEventListener('change', () => {
+      const f = backupInput.files && backupInput.files[0];
+      backupInput.value = '';
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const { scene } = importFullBackup(String(reader.result || ''));
+          if (scene) mergeSceneSyncObject(scene);
+          toast('备份导入成功 ✓', 'success');
+          rerender();
+        } catch (e) {
+          toast(`导入失败：${e.message}`, 'error');
+        }
+      };
+      reader.readAsText(f, 'utf-8');
+    });
+  }
 
   getOfflineReadiness().then((r) => {
     const box = document.getElementById('pwaStatusBox');
@@ -9244,31 +9471,8 @@ function handleSettingsAction(action, el, rerender) {
       return true;
     }
     case 'import-voice-pack': {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.onchange = () => {
-        const f = input.files && input.files[0];
-        if (!f) return;
-        const progEl = document.getElementById('vpackImportProg');
-        if (progEl) progEl.textContent = `正在解析「${f.name}」…`;
-        toast('正在导入离线语音包…');
-        importVoicePackFile(f, (p) => {
-          const elProg = document.getElementById('vpackImportProg');
-          if (elProg) elProg.textContent = `正在写入手机离线存储：${p.done} / ${p.total} 条…`;
-        }).then((res) => {
-          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
-            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
-            else setSettings({ voiceId: res.voice });
-          }
-          toast(`已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听`, 'success', 4500);
-          rerender();
-        }).catch((e) => {
-          const elProg = document.getElementById('vpackImportProg');
-          if (elProg) elProg.textContent = `导入失败：${e.message}`;
-          toast(`导入失败：${e.message}`, 'error', 4200);
-        });
-      };
-      input.click();
+      const elInput = document.getElementById('vpackFileInput');
+      if (elInput) elInput.click();
       return true;
     }
     case 'copy-lan-url': {
@@ -9338,26 +9542,8 @@ function handleSettingsAction(action, el, rerender) {
       return true;
     }
     case 'import-data': {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = '.json';
-      input.onchange = () => {
-        const f = input.files && input.files[0];
-        if (!f) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const { scene } = importFullBackup(String(reader.result || ''));
-            if (scene) mergeSceneSyncObject(scene);
-            toast('备份导入成功 ✓', 'success');
-            rerender();
-          } catch (e) {
-            toast(`导入失败：${e.message}`, 'error');
-          }
-        };
-        reader.readAsText(f, 'utf-8');
-      };
-      input.click();
+      const elInput = document.getElementById('backupFileInput');
+      if (elInput) elInput.click();
       return true;
     }
     case 'reset-data': {
@@ -9915,8 +10101,8 @@ function bindGlobalEvents() {
     }
     const actBtn = e.target.closest('[data-action]');
     if (actBtn) {
-      // Do not intercept clicks inside an input inside a clickable word-row
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      // Never intercept native file inputs or <label> file buttons
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.closest('label[for]') || e.target.closest('.file-btn')) return;
       e.preventDefault();
       dispatchAction(actBtn.dataset.action, actBtn);
     }
@@ -10028,7 +10214,7 @@ function bindGlobalEvents() {
     const clean = String(info.label || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, '').trim() || '语音就绪';
     if (txt) txt.textContent = clean;
     else pill.textContent = clean;
-    pill.classList.toggle('ready', !!info.localTtsAvailable);
+    pill.classList.toggle('ready', !!(info.localTtsAvailable || info.offlineReady));
   });
 
   // Live Speaking Animation on 🔊 Buttons

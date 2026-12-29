@@ -12,7 +12,7 @@ import {
 import { exportSceneSyncObject, mergeSceneSyncObject } from '../core/sceneStore.js';
 import {
   NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache,
-  resetCloudProbe, probeCapabilities, importVoicePackFile
+  resetCloudProbe, probeCapabilities, importVoicePackFile, refreshClientAudioStatus
 } from '../core/speech.js';
 import {
   getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
@@ -82,11 +82,13 @@ export function renderSettings() {
     <div class="card form-card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px">
         <div>
-          <span class="tag ${vStatus.localTtsAvailable ? 'tag-green' : 'tag-blue'}">${esc(vStatus.label)}</span>
+          <span class="tag ${vStatus.localTtsAvailable || vStatus.offlineReady ? 'tag-green' : 'tag-blue'}">${esc(vStatus.label)}</span>
           <div class="muted small" style="margin-top:4px">
             ${vStatus.localTtsAvailable
               ? `本地 Python 微软神经网络引擎已连接，已磁盘缓存 ${vStatus.localCacheStats.files} 条音频（${formatBytes(vStatus.localCacheStats.bytes)}），二次播放 0ms 且断网可用。`
-              : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。'}
+              : (vStatus.clientCacheCount > 0
+                ? `已从离线语音包 / 本地缓存加载 ${vStatus.clientCacheCount} 条微软神经网络语音，出门免 VPN 与断网均可直接播报。`
+                : '纯静态部署模式：自动使用云端神经语音 + 有道词典真人原声 + 浏览器高分神经语音兜底。')}
           </div>
         </div>
         <button class="btn btn-sm btn-primary" type="button" data-action="test-current-voice">${uiIcon('play', 13)} 试听当前标准音色</button>
@@ -151,11 +153,14 @@ export function renderSettings() {
 
       <div class="btn-row">
         <span class="muted small" id="audioCacheInfo">正在统计浏览器离线语音缓存…</span>
-        <button class="btn btn-xs btn-primary" type="button" data-action="import-voice-pack">${uiIcon('package', 13)} 导入离线语音包 (.vpack)</button>
+        <label class="btn btn-xs btn-primary file-btn">
+          ${uiIcon('package', 13)} 导入离线语音包 (.vpack)
+          <input type="file" id="vpackFileInput" multiple aria-label="选择离线语音包 (.vpack)">
+        </label>
         <button class="btn btn-xs" type="button" data-action="clear-audio-cache">${uiIcon('trash', 13)} 清理语音缓存</button>
       </div>
       <div class="muted small" id="vpackImportProg" style="margin-top:6px">
-        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此导入即可几秒把整本微软神经美音存进手机永久离线听。
+        零 VPN 方案：电脑双击「一键预合成整本语音.bat」生成 <code>.vpack</code> 语音包传到手机，点此选择文件即可把整本微软神经美音存进手机永久离线听（支持一次多选）。
       </div>
 
       ${vStatus.lanUrls && vStatus.lanUrls.length ? `
@@ -248,7 +253,10 @@ export function renderSettings() {
     <div class="card form-card">
       <div class="btn-row tight" style="margin-bottom:14px">
         <button class="btn" type="button" data-action="export-data">${uiIcon('download', 14)} 导出全量备份（含看图）</button>
-        <button class="btn" type="button" data-action="import-data">${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）</button>
+        <label class="btn file-btn">
+          ${uiIcon('upload', 14)} 导入备份（兼容旧版 v68）
+          <input type="file" id="backupFileInput" accept=".json,application/json" aria-label="选择 JSON 备份文件">
+        </label>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:12px">
         <button class="btn btn-sm btn-danger" type="button" data-action="reset-data">${uiIcon('trash', 14)} 清空全部学习进度</button>
@@ -302,6 +310,65 @@ export function afterSettingsRender(rerender) {
     const info = document.getElementById('audioCacheInfo');
     if (info) info.textContent = `浏览器已离线缓存 ${cnt} 条高清语音片段`;
   });
+
+  // Direct DOM-mounted file inputs for 100% reliable mobile PWA / Safari / Android OEM file picking
+  const vpackInput = document.getElementById('vpackFileInput');
+  if (vpackInput) {
+    vpackInput.addEventListener('change', async () => {
+      const files = Array.from(vpackInput.files || []);
+      vpackInput.value = '';
+      if (!files.length) return;
+      const progEl = document.getElementById('vpackImportProg');
+      let totalImported = 0;
+      let lastVoice = '';
+      try {
+        for (let idx = 0; idx < files.length; idx++) {
+          const f = files[idx];
+          const prefix = files.length > 1 ? `[${idx + 1}/${files.length}] ` : '';
+          if (progEl) progEl.textContent = `${prefix}正在解析「${f.name}」…`;
+          if (idx === 0) toast('正在导入离线语音包…');
+          const res = await importVoicePackFile(f, (p) => {
+            const elProg = document.getElementById('vpackImportProg');
+            if (elProg) elProg.textContent = `${prefix}正在写入手机离线存储：${p.done} / ${p.total} 条…`;
+          });
+          totalImported += res.imported || 0;
+          lastVoice = res.voice || lastVoice;
+          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
+            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
+            else setSettings({ voiceId: res.voice });
+          }
+        }
+        await refreshClientAudioStatus();
+        toast(`已导入 ${totalImported} 条微软神经语音${lastVoice ? `（${lastVoice}）` : ''}，出门免 VPN 离线可听`, 'success', 4500);
+        rerender();
+      } catch (e) {
+        const elProg = document.getElementById('vpackImportProg');
+        if (elProg) elProg.textContent = `导入失败：${e.message}`;
+        toast(`导入失败：${e.message}`, 'error', 4200);
+      }
+    });
+  }
+
+  const backupInput = document.getElementById('backupFileInput');
+  if (backupInput) {
+    backupInput.addEventListener('change', () => {
+      const f = backupInput.files && backupInput.files[0];
+      backupInput.value = '';
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const { scene } = importFullBackup(String(reader.result || ''));
+          if (scene) mergeSceneSyncObject(scene);
+          toast('备份导入成功 ✓', 'success');
+          rerender();
+        } catch (e) {
+          toast(`导入失败：${e.message}`, 'error');
+        }
+      };
+      reader.readAsText(f, 'utf-8');
+    });
+  }
 
   getOfflineReadiness().then((r) => {
     const box = document.getElementById('pwaStatusBox');
@@ -389,31 +456,8 @@ export function handleSettingsAction(action, el, rerender) {
       return true;
     }
     case 'import-voice-pack': {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.onchange = () => {
-        const f = input.files && input.files[0];
-        if (!f) return;
-        const progEl = document.getElementById('vpackImportProg');
-        if (progEl) progEl.textContent = `正在解析「${f.name}」…`;
-        toast('正在导入离线语音包…');
-        importVoicePackFile(f, (p) => {
-          const elProg = document.getElementById('vpackImportProg');
-          if (elProg) elProg.textContent = `正在写入手机离线存储：${p.done} / ${p.total} 条…`;
-        }).then((res) => {
-          if (NEURAL_VOICES.some((v) => v.id === res.voice)) {
-            if (res.voice.startsWith('en-GB')) setSettings({ ukVoiceId: res.voice });
-            else setSettings({ voiceId: res.voice });
-          }
-          toast(`已导入 ${res.imported} 条微软神经语音（${res.voice}），出门免 VPN 离线可听`, 'success', 4500);
-          rerender();
-        }).catch((e) => {
-          const elProg = document.getElementById('vpackImportProg');
-          if (elProg) elProg.textContent = `导入失败：${e.message}`;
-          toast(`导入失败：${e.message}`, 'error', 4200);
-        });
-      };
-      input.click();
+      const elInput = document.getElementById('vpackFileInput');
+      if (elInput) elInput.click();
       return true;
     }
     case 'copy-lan-url': {
@@ -483,26 +527,8 @@ export function handleSettingsAction(action, el, rerender) {
       return true;
     }
     case 'import-data': {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = '.json';
-      input.onchange = () => {
-        const f = input.files && input.files[0];
-        if (!f) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const { scene } = importFullBackup(String(reader.result || ''));
-            if (scene) mergeSceneSyncObject(scene);
-            toast('备份导入成功 ✓', 'success');
-            rerender();
-          } catch (e) {
-            toast(`导入失败：${e.message}`, 'error');
-          }
-        };
-        reader.readAsText(f, 'utf-8');
-      };
-      input.click();
+      const elInput = document.getElementById('backupFileInput');
+      if (elInput) elInput.click();
       return true;
     }
     case 'reset-data': {

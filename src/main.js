@@ -571,8 +571,8 @@ function bindGlobalEvents() {
     }
     const actBtn = e.target.closest('[data-action]');
     if (actBtn) {
-      // Do not intercept clicks inside an input inside a clickable word-row
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      // Never intercept native file inputs or <label> file buttons
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.closest('label[for]') || e.target.closest('.file-btn')) return;
       e.preventDefault();
       dispatchAction(actBtn.dataset.action, actBtn);
     }
@@ -684,7 +684,7 @@ function bindGlobalEvents() {
     const clean = String(info.label || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+\s*/, '').trim() || '语音就绪';
     if (txt) txt.textContent = clean;
     else pill.textContent = clean;
-    pill.classList.toggle('ready', !!info.localTtsAvailable);
+    pill.classList.toggle('ready', !!(info.localTtsAvailable || info.offlineReady));
   });
 
   // Live Speaking Animation on 🔊 Buttons
