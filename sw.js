@@ -4,15 +4,15 @@
 // - Best-effort precaches icons & scene images
 // - Instant cache-first boot for navigation, built-in datasets & TTS MP3
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v414';
+const APP_CACHE = 'vocab-pro-app-v415';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=414',
-  './dist/app.bundle.js?v=414',
+  './css/app.css?v=415',
+  './dist/app.bundle.js?v=415',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -155,21 +155,19 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Cache-First with background Stale-While-Revalidate for app shell files
+  // Exact-URL Cache-First for versioned app shell (?v=415) so version bumps NEVER serve stale CSS/JS!
   e.respondWith(
     caches.open(APP_CACHE).then(async (cache) => {
-      const hit = await cache.match(req, { ignoreSearch: true });
-      const netPromise = fetch(req).then((res) => {
-        if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
-        return res;
-      }).catch(() => null);
-
-      if (hit) {
-        e.waitUntil(netPromise);
-        return hit;
+      const exactHit = await cache.match(req);
+      if (exactHit) return exactHit;
+      try {
+        const netRes = await fetch(req);
+        if (netRes && netRes.ok) cache.put(req, netRes.clone()).catch(() => {});
+        return netRes;
+      } catch (err) {
+        const fallbackHit = await cache.match(req, { ignoreSearch: true });
+        return fallbackHit || new Response('Offline', { status: 503, statusText: 'Offline' });
       }
-      const netRes = await netPromise;
-      return netRes || new Response('Offline', { status: 503, statusText: 'Offline' });
     })
   );
 });

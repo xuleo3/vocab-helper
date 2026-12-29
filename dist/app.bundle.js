@@ -3678,13 +3678,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v414';
+const APP_CACHE_NAME = 'vocab-pro-app-v415';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=414',
-  './dist/app.bundle.js?v=414',
+  './css/app.css?v=415',
+  './dist/app.bundle.js?v=415',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -9052,7 +9052,7 @@ function renderSettings() {
 
   return `
     <div class="page-head">
-      <h1>设置中心</h1>
+      <h1>设置中心 <span class="tag tag-blue">v4.1.5</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
