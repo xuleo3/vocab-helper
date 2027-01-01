@@ -37,8 +37,214 @@ const c6State = {
   caching: false,
   cacheCtrl: null,
   cacheDone: 0,
-  cacheTotal: 0
+  cacheTotal: 0,
+  drawTool: 'off',          // 'off' | 'pen' | 'eraser'
+  drawColor: 'red',         // 'red' | 'blue' | 'yellow'
+  strokes: [],              // [{ tool, color, width, points: [[x,y], ...] }]
+  _ro: null
 };
+
+const DRAW_INKS = {
+  red: { stroke: '#ef4444', darkStroke: '#f87171', width: 2.6, label: '红笔' },
+  blue: { stroke: '#2563eb', darkStroke: '#60a5fa', width: 2.6, label: '蓝笔' },
+  yellow: { stroke: 'rgba(250, 204, 21, 0.45)', darkStroke: 'rgba(250, 204, 21, 0.42)', width: 13, label: '荧光笔' }
+};
+
+function isDarkTheme() {
+  return typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
+}
+
+function getInkSpec(colorKey = c6State.drawColor) {
+  return DRAW_INKS[colorKey] || DRAW_INKS.red;
+}
+
+function clearDrawing(resetTool = true) {
+  c6State.strokes = [];
+  if (resetTool) c6State.drawTool = 'off';
+  redrawCanvas();
+  syncDrawButtons();
+}
+
+function strokeOnCtx(ctx, st) {
+  if (!st || !st.points || !st.points.length) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (st.tool === 'eraser') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+    ctx.lineWidth = st.width || 20;
+  } else {
+    ctx.globalCompositeOperation = 'source-over';
+    const spec = st.colorKey ? getInkSpec(st.colorKey) : null;
+    ctx.strokeStyle = spec ? (isDarkTheme() ? spec.darkStroke : spec.stroke) : (st.color || '#ef4444');
+    ctx.lineWidth = st.width || 2.6;
+  }
+  const pts = st.points;
+  ctx.beginPath();
+  if (pts.length === 1) {
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    ctx.lineTo(pts[0][0] + 0.01, pts[0][1] + 0.01);
+  } else {
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+      const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last[0], last[1]);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function sizeCanvasToStage(canvas) {
+  const stage = document.getElementById('c6DrawStage');
+  if (!canvas || !stage) return null;
+  const rect = stage.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+function redrawCanvas() {
+  const canvas = document.getElementById('c6DrawCanvas');
+  if (!canvas) return;
+  const sized = sizeCanvasToStage(canvas);
+  if (!sized) return;
+  const { ctx, w, h } = sized;
+  ctx.clearRect(0, 0, w, h);
+  for (let i = 0; i < c6State.strokes.length; i++) {
+    strokeOnCtx(ctx, c6State.strokes[i]);
+  }
+}
+
+function syncDrawButtons() {
+  const has = c6State.strokes.length > 0;
+  const undoBtn = document.getElementById('c6UndoBtn');
+  if (undoBtn) undoBtn.disabled = !has;
+  const clearBtn = document.getElementById('c6ClearBtn');
+  if (clearBtn) clearBtn.disabled = !has;
+  const triggerClear = document.getElementById('c6TriggerClearBtn');
+  if (triggerClear) triggerClear.hidden = !has;
+}
+
+function bindDrawCanvas() {
+  if (c6State._ro) {
+    try { c6State._ro.disconnect(); } catch (e) {}
+    c6State._ro = null;
+  }
+  const stage = document.getElementById('c6DrawStage');
+  const canvas = document.getElementById('c6DrawCanvas');
+  if (!stage || !canvas) return;
+
+  redrawCanvas();
+  syncDrawButtons();
+
+  let activeStroke = null;
+  let activePointerId = null;
+
+  const getPt = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [
+      Math.round((e.clientX - r.left) * 10) / 10,
+      Math.round((e.clientY - r.top) * 10) / 10
+    ];
+  };
+
+  canvas.onpointerdown = (e) => {
+    if (c6State.drawTool === 'off') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    activePointerId = e.pointerId;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    const spec = getInkSpec();
+    activeStroke = c6State.drawTool === 'eraser'
+      ? { tool: 'eraser', color: 'rgba(0,0,0,1)', width: 20, points: [getPt(e)] }
+      : { tool: 'pen', colorKey: c6State.drawColor, color: isDarkTheme() ? spec.darkStroke : spec.stroke, width: spec.width, points: [getPt(e)] };
+    const sized = sizeCanvasToStage(canvas);
+    if (sized) strokeOnCtx(sized.ctx, activeStroke);
+  };
+
+  canvas.onpointermove = (e) => {
+    if (!activeStroke || e.pointerId !== activePointerId) return;
+    e.preventDefault();
+    const pt = getPt(e);
+    const prev = activeStroke.points[activeStroke.points.length - 1];
+    if (prev && Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) < 1.2) return;
+    activeStroke.points.push(pt);
+    redrawCanvas();
+    const sized = sizeCanvasToStage(canvas);
+    if (sized) strokeOnCtx(sized.ctx, activeStroke);
+  };
+
+  const finishStroke = (e) => {
+    if (!activeStroke || (e && e.pointerId !== activePointerId)) return;
+    try { canvas.releasePointerCapture(activePointerId); } catch (err) {}
+    c6State.strokes.push(activeStroke);
+    activeStroke = null;
+    activePointerId = null;
+    redrawCanvas();
+    syncDrawButtons();
+  };
+
+  canvas.onpointerup = finishStroke;
+  canvas.onpointercancel = finishStroke;
+
+  if (typeof ResizeObserver !== 'undefined') {
+    c6State._ro = new ResizeObserver(() => {
+      if (!document.getElementById('c6DrawCanvas')) return;
+      redrawCanvas();
+    });
+    c6State._ro.observe(stage);
+  }
+}
+
+function renderDrawTrigger() {
+  const isDrawing = c6State.drawTool !== 'off';
+  const hasStrokes = c6State.strokes.length > 0;
+  return `
+    <button class="btn btn-sm ${isDrawing ? 'btn-primary' : 'btn-soft'} c6-draw-trigger" type="button" data-action="c6-draw-toggle" title="临时划线笔 (快捷键 P)">
+      ${uiIcon('edit', 13)} ${isDrawing ? '退出划线' : '划线笔'}
+    </button>
+    <button class="btn btn-xs c6-clear-inline" id="c6TriggerClearBtn" type="button" data-action="c6-draw-clear" ${hasStrokes && !isDrawing ? '' : 'hidden'}>
+      ${uiIcon('eraser', 12)} 一键擦除
+    </button>
+  `;
+}
+
+function renderDrawBar() {
+  if (c6State.drawTool === 'off') return '';
+  const has = c6State.strokes.length > 0;
+  return `
+    <div class="c6-draw-bar" role="toolbar" aria-label="临时划线工具栏">
+      <div class="c6-draw-group">
+        <button class="btn btn-xs ${c6State.drawTool === 'pen' ? 'btn-primary' : ''}" type="button" data-action="c6-draw-pen">${uiIcon('edit', 12)} 画笔</button>
+        <button class="btn btn-xs ${c6State.drawTool === 'eraser' ? 'btn-primary' : ''}" type="button" data-action="c6-draw-eraser">${uiIcon('eraser', 12)} 橡皮</button>
+        <span class="c6-draw-colors" aria-label="画笔颜色">
+          ${Object.entries(DRAW_INKS).map(([k, spec]) => `
+            <button type="button" class="c6-color-dot c6-dot-${k} ${c6State.drawTool === 'pen' && c6State.drawColor === k ? 'active' : ''}" data-action="c6-draw-color" data-color="${k}" title="${spec.label}" aria-label="${spec.label}"></button>
+          `).join('')}
+        </span>
+      </div>
+      <div class="c6-draw-group">
+        <span class="c6-draw-hint">可直接划线做记号，点「完成」选答案</span>
+        <button class="btn btn-xs" id="c6UndoBtn" type="button" data-action="c6-draw-undo" ${has ? '' : 'disabled'}>撤销</button>
+        <button class="btn btn-xs" id="c6ClearBtn" type="button" data-action="c6-draw-clear" ${has ? '' : 'disabled'}>${uiIcon('trash', 12)} 一键擦除</button>
+        <button class="btn btn-xs btn-primary" type="button" data-action="c6-draw-off">${uiIcon('check', 12)} 完成 / 选答案</button>
+      </div>
+    </div>
+  `;
+}
 
 function getTrainData() {
   return (typeof window !== 'undefined' && window.CET6_LISTEN_TRAIN) || null;
@@ -178,6 +384,12 @@ export function stopCet6ListeningPlayer() {
     clearTimeout(c6State.playTimer);
     c6State.playTimer = null;
   }
+  if (c6State._ro) {
+    try { c6State._ro.disconnect(); } catch (e) {}
+    c6State._ro = null;
+  }
+  c6State.strokes = [];
+  c6State.drawTool = 'off';
   stopSpeech();
 }
 
@@ -249,6 +461,8 @@ function buildDeck(forceReshuffle = false) {
   c6State.revealQuestion = false;
   c6State.choiceMap = {};
   c6State.rapidOptionsMap = {};
+  c6State.strokes = [];
+  c6State.drawTool = 'off';
   return pool;
 }
 
@@ -341,55 +555,64 @@ function renderMcqCard(entry, idx, total) {
         </button>
         <button class="btn btn-sm" type="button" data-action="c6-play-script">只播正文</button>
         <button class="btn btn-sm" type="button" data-action="c6-play-q">只播问题</button>
+        ${renderDrawTrigger()}
       </div>
 
-      <button type="button" id="c6QuestionText" class="c6-question-box ${showQ ? '' : 'c6-q-hidden'}" data-action="c6-reveal-q">
-        ${showQ
-          ? `Question: ${esc(item.question)}`
-          : `${uiIcon('eye', 14)} 仿考场隐藏题干：先快速扫下方 A–D 选项抓焦点，播完录音自动读出问题（点击可提前查看）`}
-      </button>
+      ${renderDrawBar()}
 
-      <div class="c6-options" role="group" aria-label="四个选项">
-        ${(item.options || []).map((opt, oi) => {
-          let cls = 'c6-opt';
-          if (answered) {
-            if (oi === item.answer) cls += ' ok';
-            else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
-            else cls += ' dim';
-          }
-          return `
-            <button class="${cls}" type="button" data-action="c6-pick-mcq" data-oi="${oi}" ${answered ? 'disabled' : ''}>
-              <span>${esc(opt)}</span>
-              ${answered && oi === item.answer ? `<span class="c6-opt-badge ok">✓ 正确答案</span>` : ''}
-              ${answered && oi === pickedInfo.picked && !pickedInfo.ok ? `<span class="c6-opt-badge bad">✗ 你的选择</span>` : ''}
-            </button>
-          `;
-        }).join('')}
+      <div class="c6-draw-stage ${c6State.drawTool !== 'off' ? 'is-drawing' : ''}" id="c6DrawStage">
+        <button type="button" id="c6QuestionText" class="c6-question-box ${showQ ? '' : 'c6-q-hidden'}" data-action="c6-reveal-q">
+          ${showQ
+            ? `Question: ${esc(item.question)}`
+            : `${uiIcon('eye', 14)} 仿考场隐藏题干：先快速扫下方 A–D 选项抓焦点，播完录音自动读出问题（点击可提前查看）`}
+        </button>
+
+        <div class="c6-options" role="group" aria-label="四个选项">
+          ${(item.options || []).map((opt, oi) => {
+            let cls = 'c6-opt';
+            if (answered) {
+              if (oi === item.answer) cls += ' ok';
+              else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
+              else cls += ' dim';
+            }
+            return `
+              <button class="${cls}" type="button" data-action="c6-pick-mcq" data-oi="${oi}" ${answered ? 'disabled' : ''}>
+                <span>${esc(opt)}</span>
+                ${answered && oi === item.answer ? `<span class="c6-opt-badge ok">✓ 正确答案</span>` : ''}
+                ${answered && oi === pickedInfo.picked && !pickedInfo.ok ? `<span class="c6-opt-badge bad">✗ 你的选择</span>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        ${answered ? `
+          <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
+            ${pickedInfo.ok
+              ? `${uiIcon('check', 16)} 回答正确！本题核心技巧：`
+              : `${uiIcon('x', 16)} 答错了，正确答案是 <strong>${['A', 'B', 'C', 'D'][item.answer]}</strong>。本题技巧：`}
+            <span class="c6-skill-row">
+              ${(item.skills || []).map((s) => `<span class="c6-skill-tag">${esc(s)}</span>`).join('')}
+            </span>
+          </div>
+
+          <div class="c6-transcript-card">
+            <div class="ctx-script-head">
+              <span class="muted small" style="font-weight:700">听力原文三色精讲</span>
+              <span class="c6-legend">
+                <span><i class="dot-kw"></i>核心词</span>
+                <span><i class="dot-sig"></i>信号词</span>
+                <span><i class="dot-ev"></i>答案依据句</span>
+              </span>
+            </div>
+            <div class="ctx-script-en">${renderAnnotatedTranscript(item)}</div>
+            <div class="ctx-script-zh">${esc(item.zh)}</div>
+          </div>
+        ` : ''}
+
+        <canvas id="c6DrawCanvas" class="c6-draw-canvas ${c6State.drawTool !== 'off' ? 'active' : ''} ${c6State.drawTool === 'eraser' ? 'eraser' : ''}" aria-hidden="true"></canvas>
       </div>
 
       ${answered ? `
-        <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
-          ${pickedInfo.ok
-            ? `${uiIcon('check', 16)} 回答正确！本题核心技巧：`
-            : `${uiIcon('x', 16)} 答错了，正确答案是 <strong>${['A', 'B', 'C', 'D'][item.answer]}</strong>。本题技巧：`}
-          <span class="c6-skill-row">
-            ${(item.skills || []).map((s) => `<span class="c6-skill-tag">${esc(s)}</span>`).join('')}
-          </span>
-        </div>
-
-        <div class="c6-transcript-card">
-          <div class="ctx-script-head">
-            <span class="muted small" style="font-weight:700">听力原文三色精讲</span>
-            <span class="c6-legend">
-              <span><i class="dot-kw"></i>核心词</span>
-              <span><i class="dot-sig"></i>信号词</span>
-              <span><i class="dot-ev"></i>答案依据句</span>
-            </span>
-          </div>
-          <div class="ctx-script-en">${renderAnnotatedTranscript(item)}</div>
-          <div class="ctx-script-zh">${esc(item.zh)}</div>
-        </div>
-
         <div class="c6-traps-box">
           <div class="c6-correct-note">
             <strong>${uiIcon('check-circle', 14)} 同义替换与正解思路：</strong>${esc(item.explain.correct)}
@@ -435,7 +658,7 @@ function renderMcqCard(entry, idx, total) {
           <button class="btn btn-sm btn-primary" type="button" data-action="c6-reshuffle">${uiIcon('refresh', 13)} 重新洗牌再练</button>
         </div>
       ` : ''}
-      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一题 · <code>← / →</code> 切题</p>
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>P</code> 划线笔 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一题 · <code>← / →</code> 切题</p>
     </div>
   `;
 }
@@ -478,40 +701,49 @@ function renderRapidCard(entry, idx, total) {
           ${uiIcon('volume', 16)} 播放美音例句 (R)
         </button>
         <span class="muted small">目标词：${answered ? `<strong style="color:var(--text)">${esc(item.headword)}</strong>` : '盲听识别中…'}</span>
+        ${renderDrawTrigger()}
       </div>
 
-      <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
-        ${opts.map((opt, oi) => {
-          let cls = 'c6-opt';
-          if (answered) {
-            if (opt.ok) cls += ' ok';
-            else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
-            else cls += ' dim';
-          }
-          return `
-            <button class="${cls}" type="button" data-action="c6-pick-rapid" data-oi="${oi}" ${answered ? 'disabled' : ''}>
-              <span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span>
-            </button>
-          `;
-        }).join('')}
+      ${renderDrawBar()}
+
+      <div class="c6-draw-stage ${c6State.drawTool !== 'off' ? 'is-drawing' : ''}" id="c6DrawStage">
+        <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
+          ${opts.map((opt, oi) => {
+            let cls = 'c6-opt';
+            if (answered) {
+              if (opt.ok) cls += ' ok';
+              else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
+              else cls += ' dim';
+            }
+            return `
+              <button class="${cls}" type="button" data-action="c6-pick-rapid" data-oi="${oi}" ${answered ? 'disabled' : ''}>
+                <span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+
+        ${answered ? `
+          <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
+            ${pickedInfo.ok
+              ? `${uiIcon('check', 16)} 秒判正确：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`
+              : `${uiIcon('x', 16)} 正确意思：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`}
+          </div>
+
+          <div class="ctx-script-box">
+            <div class="ctx-script-head">
+              <span class="muted small" style="font-weight:660">原句语境</span>
+              <button class="btn btn-xs btn-soft" type="button" data-action="c6-play-script">${uiIcon('volume', 13)} 重播</button>
+            </div>
+            <div class="ctx-script-en">${highlightRapidScript(item.script, item.headword)}</div>
+            <div class="ctx-script-zh">${esc(item.zh)}</div>
+          </div>
+        ` : ''}
+
+        <canvas id="c6DrawCanvas" class="c6-draw-canvas ${c6State.drawTool !== 'off' ? 'active' : ''} ${c6State.drawTool === 'eraser' ? 'eraser' : ''}" aria-hidden="true"></canvas>
       </div>
 
       ${answered ? `
-        <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
-          ${pickedInfo.ok
-            ? `${uiIcon('check', 16)} 秒判正确：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`
-            : `${uiIcon('x', 16)} 正确意思：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`}
-        </div>
-
-        <div class="ctx-script-box">
-          <div class="ctx-script-head">
-            <span class="muted small" style="font-weight:660">原句语境</span>
-            <button class="btn btn-xs btn-soft" type="button" data-action="c6-play-script">${uiIcon('volume', 13)} 重播</button>
-          </div>
-          <div class="ctx-script-en">${highlightRapidScript(item.script, item.headword)}</div>
-          <div class="ctx-script-zh">${esc(item.zh)}</div>
-        </div>
-
         <div class="detail-block tip-callout">
           <div class="detail-label">${uiIcon('lightbulb', 14)} 听音技巧提示</div>
           <div class="ctx-para-text">${esc(item.tip)}</div>
@@ -524,7 +756,7 @@ function renderRapidCard(entry, idx, total) {
           <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(item.wid)}">${uiIcon('book', 13)} 详情</button>
         </div>
       ` : ''}
-      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一词</p>
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>P</code> 划线笔 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一词</p>
     </div>
   `;
 }
@@ -646,6 +878,7 @@ function advance(delta, rerender) {
   if (next < 0 || next >= c6State.deck.length) return;
   c6State.idx = next;
   c6State.revealQuestion = false;
+  clearDrawing(true);
   if (rerender) rerender();
   if (c6State.autoPlay && !c6State.choiceMap[next] && c6State.deck[next]) {
     const it = c6State.deck[next].item;
@@ -695,6 +928,8 @@ export function afterCet6ListeningRender(rerender) {
   bind('c6RateSel', (el) => { c6State.rate = Number(el.value) || 1.0; });
   bind('c6HideQ', (el) => { c6State.hideQuestion = el.checked; rerender(); });
   bind('c6AutoPlay', (el) => { c6State.autoPlay = el.checked; });
+
+  bindDrawCanvas();
 
   if (c6State.deck.length) {
     const upcoming = c6State.deck.slice(c6State.idx, c6State.idx + 2).map((e) => ({ headword: e.item.script }));
@@ -764,6 +999,7 @@ export function handleCet6ListeningAction(action, el, rerender) {
         const oi = Number(el.dataset.oi);
         const ok = oi === cur.item.answer;
         c6State.choiceMap[c6State.idx] = { picked: oi, ok };
+        c6State.drawTool = 'off';
         saveResult('mcq', cur.item.id, ok);
         rerender();
       }
@@ -774,9 +1010,44 @@ export function handleCet6ListeningAction(action, el, rerender) {
         const opts = getRapidOptions(c6State.idx, cur.item);
         const ok = !!(opts[oi] && opts[oi].ok);
         c6State.choiceMap[c6State.idx] = { picked: oi, ok };
+        c6State.drawTool = 'off';
         saveResult('rapid', cur.item.wid, ok);
         rerender();
       }
+      return true;
+    case 'c6-draw-toggle':
+      c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off';
+      rerender();
+      return true;
+    case 'c6-draw-pen':
+      c6State.drawTool = 'pen';
+      rerender();
+      return true;
+    case 'c6-draw-eraser':
+      c6State.drawTool = 'eraser';
+      rerender();
+      return true;
+    case 'c6-draw-off':
+      c6State.drawTool = 'off';
+      rerender();
+      return true;
+    case 'c6-draw-color':
+      if (el.dataset.color && DRAW_INKS[el.dataset.color]) {
+        c6State.drawColor = el.dataset.color;
+        c6State.drawTool = 'pen';
+        rerender();
+      }
+      return true;
+    case 'c6-draw-undo':
+      if (c6State.strokes.length) {
+        c6State.strokes.pop();
+        redrawCanvas();
+        syncDrawButtons();
+      }
+      return true;
+    case 'c6-draw-clear':
+      clearDrawing(false);
+      toast('已擦除本题划线');
       return true;
     case 'c6-prev':
       advance(-1, rerender);
@@ -826,6 +1097,41 @@ export function handleCet6ListeningKey(e, rerender) {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
   const cur = c6State.deck[c6State.idx];
   if (!cur) return false;
+  if (e.key === 'p' || e.key === 'P') {
+    e.preventDefault();
+    c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off';
+    rerender();
+    return true;
+  }
+  if (c6State.drawTool !== 'off') {
+    if (e.key === 'e' || e.key === 'E') {
+      e.preventDefault();
+      c6State.drawTool = 'eraser';
+      rerender();
+      return true;
+    }
+    if (e.key === 'c' || e.key === 'C') {
+      e.preventDefault();
+      clearDrawing(false);
+      toast('已擦除本题划线');
+      return true;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      c6State.drawTool = 'off';
+      rerender();
+      return true;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      if (c6State.strokes.length) {
+        c6State.strokes.pop();
+        redrawCanvas();
+        syncDrawButtons();
+      }
+      return true;
+    }
+  }
   if (e.key === 'r' || e.key === 'R') {
     e.preventDefault();
     if (c6State.mode === 'rapid') playTextOnly(cur.item.script);
@@ -835,6 +1141,7 @@ export function handleCet6ListeningKey(e, rerender) {
   if (['1', '2', '3', '4'].includes(e.key) && !c6State.choiceMap[c6State.idx]) {
     e.preventDefault();
     const oi = Number(e.key) - 1;
+    c6State.drawTool = 'off';
     if (c6State.mode === 'rapid') {
       const opts = getRapidOptions(c6State.idx, cur.item);
       const ok = !!(opts[oi] && opts[oi].ok);
