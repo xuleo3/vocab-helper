@@ -5,7 +5,7 @@
 // Strictly preserves original word order, IDs, meanings & units.
 // ============================================================
 
-export const REVERSE_CAPABLE_BOOKS = new Set(['cet6', 'ship', 'ielts', 'cet4', 'gaokao']);
+export const REVERSE_CAPABLE_BOOKS = new Set(['cet6', 'cet6_listening', 'ship', 'ielts', 'cet4', 'gaokao']);
 
 export const ORAL_PLAN = [
   { week: 1, unit: 'oral_u1', title: '问候与打招呼', focus: '见面、寒暄、道别' },
@@ -66,6 +66,9 @@ export function initCatalog() {
     if (window.BUILTIN && Array.isArray(window.BUILTIN.books)) {
       window.BUILTIN.books.forEach((b) => registerBook(b));
       registerWordMap(window.BUILTIN.words);
+    }
+    if (window.CET6_LISTEN_BOOK) {
+      registerBook(window.CET6_LISTEN_BOOK);
     }
     if (window.WANGLU_BOOK) {
       registerBook(window.WANGLU_BOOK, 'listening');

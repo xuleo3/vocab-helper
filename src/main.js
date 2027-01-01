@@ -51,6 +51,12 @@ import {
 import {
   renderSettings, afterSettingsRender, handleSettingsAction
 } from './views/settings.js';
+import {
+  renderListening, afterListeningRender, handleListeningAction, stopListeningPlayer, handleListeningKey
+} from './views/listening.js';
+import {
+  renderCet6Listening, afterCet6ListeningRender, handleCet6ListeningAction, stopCet6ListeningPlayer, handleCet6ListeningKey
+} from './views/cet6Listening.js';
 
 let currentRoute = { view: 'dashboard', params: {} };
 
@@ -93,6 +99,8 @@ function scrollToTopInstant() {
 
 export function navigate(view, params = {}) {
   if (view !== 'study') stopContinuousPlayer();
+  if (view !== 'listening') stopListeningPlayer();
+  if (view !== 'cet6-listening') stopCet6ListeningPlayer();
   if (view === 'study' && params && params.book) {
     recordLastStudy(params.book, params.unit || '');
   }
@@ -120,6 +128,8 @@ function render() {
   switch (currentRoute.view) {
     case 'books': html = renderBooks(); break;
     case 'study': html = renderStudy(currentRoute.params); break;
+    case 'listening': html = renderListening(currentRoute.params); break;
+    case 'cet6-listening': html = renderCet6Listening(currentRoute.params); break;
     case 'test': html = renderTest(currentRoute.params); break;
     case 'errors': html = renderErrors(); break;
     case 'scene': html = renderScene(); break;
@@ -135,7 +145,7 @@ function render() {
   afterRender();
 }
 
-const MORE_ROUTES = ['books', 'scene', 'checkin', 'settings'];
+const MORE_ROUTES = ['cet6-listening', 'listening', 'books', 'scene', 'checkin', 'settings'];
 
 function syncNavHighlight() {
   document.querySelectorAll('#navTabs .tab').forEach((tab) => {
@@ -163,6 +173,8 @@ function openMoreDrawer() {
   const dark = getState().settings.theme === 'dark';
   const voiceText = document.getElementById('voicePillText')?.textContent || '语音就绪';
   const items = [
+    { route: 'cet6-listening', icon: 'target', title: '六级听力特训', desc: '800 真题词 · 400 技巧微真题' },
+    { route: 'listening', icon: 'headphones', title: '雅思听力填空', desc: '5873 词全量 · 乱序美音' },
     { route: 'books', icon: 'books', title: '词库中心', desc: '浏览与导入词库' },
     { route: 'scene', icon: 'image', title: '生活场景看图', desc: '18 个真实生活场景' },
     { route: 'checkin', icon: 'calendar', title: '打卡海报', desc: '成绩汇总与 PNG 导出' },
@@ -198,6 +210,8 @@ function openMoreDrawer() {
 function afterRender() {
   switch (currentRoute.view) {
     case 'study': afterStudyRender(render); break;
+    case 'listening': afterListeningRender(render); break;
+    case 'cet6-listening': afterCet6ListeningRender(render); break;
     case 'test': afterTestRender(currentRoute.params); break;
     case 'scene': afterSceneRender(render); break;
     case 'settings': afterSettingsRender(render); break;
@@ -228,8 +242,10 @@ function toggleTheme() {
 
 // ---------- Centralized Action Dispatch ----------
 function dispatchAction(action, el) {
-  // Check settings actions first
+  // Check settings & standalone listening actions first
   if (handleSettingsAction(action, el, render)) return;
+  if (handleListeningAction(action, el, render, navigate)) return;
+  if (handleCet6ListeningAction(action, el, render, navigate)) return;
 
   switch (action) {
     case 'nav': {
@@ -605,6 +621,14 @@ function bindGlobalEvents() {
 
     const typing = isTypingTarget(e.target);
 
+    // Standalone Listening Gap-Fill shortcuts
+    if (currentRoute.view === 'listening') {
+      if (handleListeningKey(e, render)) return;
+    }
+    if (currentRoute.view === 'cet6-listening') {
+      if (handleCet6ListeningKey(e, render)) return;
+    }
+
     // Study List keyboard controls
     if (currentRoute.view === 'study' && document.getElementById('wordList')) {
       if ((e.key === ' ' || e.code === 'Space') && !typing && document.getElementById('studioProgress')) {
@@ -672,6 +696,8 @@ function bindGlobalEvents() {
   window.addEventListener('hashchange', () => {
     const next = parseHash();
     if (next.view !== 'study') stopContinuousPlayer();
+    if (next.view !== 'listening') stopListeningPlayer();
+    if (next.view !== 'cet6-listening') stopCet6ListeningPlayer();
     currentRoute = next;
     render();
     scrollToTopInstant();

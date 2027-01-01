@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="词汇助手 Pro">
-  <link rel="stylesheet" href="css/app.css?v=416">
+  <link rel="stylesheet" href="css/app.css?v=431">
 </head>
 <body>
   <div class="liquid-backdrop" aria-hidden="true">
@@ -39,6 +39,12 @@
       </a>
       <a class="tab" href="#/study" data-route="study">
         <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a2 2 0 0 1 2-2h6a3 3 0 0 1 3 3v14a2.5 2.5 0 0 0-2.5-2.5H4a2 2 0 0 1-2-2Z"/><path d="M22 5a2 2 0 0 0-2-2h-6a3 3 0 0 0-3 3v14a2.5 2.5 0 0 1 2.5-2.5H20a2 2 0 0 0 2-2Z"/></svg></span><span>学习</span>
+      </a>
+      <a class="tab" href="#/listening" data-route="listening">
+        <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3v5Z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3v5Z"/></svg></span><span>雅思填空</span>
+      </a>
+      <a class="tab" href="#/cet6-listening" data-route="cet6-listening">
+        <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 1 1 6 0c0 2-3 2.5-3 4.5"/><path d="M12 17h.01"/></svg></span><span>六级听力</span>
       </a>
       <a class="tab" href="#/test" data-route="test">
         <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.8 12.2 2.2 2.2 4.4-4.6"/></svg></span><span>测试</span>
@@ -105,9 +111,11 @@
   <script src="data/scene_data.js"></script>
   <script src="data/vocab_enrich.js?v=400"></script>
   <script src="data/cet6_clusters.js?v=400"></script>
+  <script src="data/wanglu_context.js?v=424"></script>
+  <script src="data/cet6_listening_data.js?v=431"></script>
 
   <!-- Single-file bundled application for fast mobile loading & offline PWA -->
-  <script defer src="dist/app.bundle.js?v=416"></script>
+  <script defer src="dist/app.bundle.js?v=431"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       const hadController = !!navigator.serviceWorker.controller;
@@ -119,7 +127,7 @@
         }
       });
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=416').then((reg) => {
+        navigator.serviceWorker.register('sw.js?v=431').then((reg) => {
           if (reg && reg.update) reg.update().catch(() => {});
         }).catch(() => {});
       });

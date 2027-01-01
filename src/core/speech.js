@@ -248,6 +248,38 @@ export async function getClientAudioCacheCount() {
   });
 }
 
+export async function countCachedNeuralTexts(texts = [], opts = {}) {
+  const seen = new Set();
+  const keys = [];
+  let resolvedVoice = 'en-US-AvaNeural';
+  for (const raw of texts) {
+    const text = normalizeSpeechText(raw);
+    if (!text) continue;
+    const { voiceId } = resolveVoiceAndAccent(opts);
+    resolvedVoice = voiceId;
+    const key = `neural::${voiceId}::${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push({ key, text, voiceId });
+  }
+  if (!keys.length) return { cached: 0, total: 0, voiceId: resolvedVoice };
+  let cached = 0;
+  const fallbackVoices = getCachedVoiceIds();
+  for (const item of keys) {
+    if (memLru.has(item.key)) { cached++; continue; }
+    const b = await idbGet(item.key);
+    if (b) { cached++; continue; }
+    let hit = false;
+    for (const fv of fallbackVoices) {
+      if (fv === item.voiceId) continue;
+      const fk = `neural::${fv}::${item.text}`;
+      if (memLru.has(fk) || await idbGet(fk)) { hit = true; break; }
+    }
+    if (hit) cached++;
+  }
+  return { cached, total: keys.length, voiceId: resolvedVoice };
+}
+
 function putMemLru(key, blob) {
   if (memLru.has(key)) {
     const existing = memLru.get(key);

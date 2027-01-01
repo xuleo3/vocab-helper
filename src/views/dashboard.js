@@ -25,6 +25,12 @@ export function renderDashboard() {
   const circ = 2 * Math.PI * r;
   const offset = circ * (1 - today.pct / 100);
 
+  const lstData = (typeof window !== 'undefined' && window.WANGLU_LISTENING_DATA) || null;
+  const lstReady = lstData && Array.isArray(lstData.chapters) ? lstData.chapters.filter((c) => c.ready) : [];
+  const lstLabel = lstReady.length
+    ? `已上线 ${lstReady.map((c) => c.id.toUpperCase()).join('·')} 共 ${lstReady.reduce((a, c) => a + (c.totalWords || 0), 0)} 词 · 乱序美音`
+    : '乱序语境精听 · 美音优先';
+
   const cards = [
     { label: '词库总量', value: st.totalWords.toLocaleString(), icon: 'books' },
     { label: '已掌握', value: st.mastered.toLocaleString(), icon: 'check-circle' },
@@ -101,20 +107,20 @@ export function renderDashboard() {
 
     <div class="section-title"><h2>快捷入口</h2></div>
     <div class="action-grid">
-      <button class="card action-card" type="button" data-action="nav" data-to="study/wanglu">
+      <button class="card action-card" type="button" data-action="nav" data-to="cet6-listening">
+        <span class="action-card-icon">${uiIcon('target', 17)}</span>
+        <span class="action-card-title">六级听力特训</span>
+        <span class="muted small">800 真题词 · 400 技巧微真题</span>
+      </button>
+      <button class="card action-card" type="button" data-action="nav" data-to="listening">
         <span class="action-card-icon">${uiIcon('headphones', 17)}</span>
-        <span class="action-card-title">王陆连续听写</span>
-        <span class="muted small">盲听 · 英美交替 · 标绿强化</span>
+        <span class="action-card-title">雅思听力填空</span>
+        <span class="muted small">${esc(lstLabel)}</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="study/oral">
         <span class="action-card-icon">${uiIcon('message', 17)}</span>
         <span class="action-card-title">16周出国口语</span>
         <span class="muted small">神经语音跟读 · 遮挡训练</span>
-      </button>
-      <button class="card action-card" type="button" data-action="nav" data-to="scene">
-        <span class="action-card-icon">${uiIcon('image', 17)}</span>
-        <span class="action-card-title">生活场景看图</span>
-        <span class="muted small">${sc.mastered} / ${sc.total} 词 · 18 场景</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="errors">
         <span class="action-card-icon">${uiIcon('rotate-ccw', 17)}</span>
