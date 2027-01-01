@@ -10638,7 +10638,7 @@ function syncDrawButtons() {
   const clearBtn = document.getElementById('c6ClearBtn');
   if (clearBtn) clearBtn.disabled = !has;
   const triggerClear = document.getElementById('c6TriggerClearBtn');
-  if (triggerClear) triggerClear.hidden = !has;
+  if (triggerClear) triggerClear.hidden = !has || c6State.drawTool !== 'off';
 }
 
 function bindDrawCanvas() {
