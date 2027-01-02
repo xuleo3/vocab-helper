@@ -37,12 +37,33 @@ function xmlEscape(s) {
     .replace(/>/g, '&gt;');
 }
 
-async function synthEdge(text, voice) {
+const ALLOWED_RATES = new Set([
+  '-35%', '-30%', '-25%', '-20%', '-15%', '-10%',
+  '+0%', '+10%', '+15%', '+20%', '+25%', '+30%'
+]);
+
+function normalizeRate(raw) {
+  const r = String(raw || '').trim();
+  if (r === '0%') return '+0%';
+  return ALLOWED_RATES.has(r) ? r : '+0%';
+}
+
+function rateToMultiplier(rateStr) {
+  const m = /^([+-]?\d+)%$/.exec(rateStr || '+0%');
+  if (!m) return 1;
+  const pct = parseInt(m[1], 10);
+  return Math.max(0.5, Math.min(1.5, 1 + pct / 100));
+}
+
+async function synthEdge(text, voice, rate) {
   const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 6000 });
   try {
     await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(xmlEscape(text));
+    const mult = rateToMultiplier(rate);
+    const { audioStream } = mult !== 1
+      ? tts.toStream(xmlEscape(text), { rate: mult })
+      : tts.toStream(xmlEscape(text));
     const chunks = [];
     for await (const chunk of audioStream) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -80,6 +101,7 @@ module.exports = async function handler(req, res) {
   const text = String(url.searchParams.get('text') || '').replace(/\s+/g, ' ').trim().slice(0, 360);
   let voice = String(url.searchParams.get('voice') || 'en-US-AvaNeural').trim();
   if (!ALLOWED_VOICES.has(voice)) voice = 'en-US-AvaNeural';
+  const rate = normalizeRate(url.searchParams.get('rate') || '+0%');
   if (!text) {
     res.statusCode = 400;
     res.end('Missing text');
@@ -89,7 +111,7 @@ module.exports = async function handler(req, res) {
   let audio = null;
   let source = 'edge-neural';
   try {
-    audio = await synthEdge(text, voice);
+    audio = await synthEdge(text, voice, rate);
   } catch (e) {
     source = 'youdao-fallback';
     try {
@@ -108,5 +130,6 @@ module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'public, s-maxage=2592000, max-age=2592000, immutable');
   res.setHeader('X-TTS-Source', source);
   res.setHeader('X-TTS-Voice', voice);
+  res.setHeader('X-TTS-Rate', rate);
   res.end(audio);
 };

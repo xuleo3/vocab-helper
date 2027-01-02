@@ -5,15 +5,17 @@
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 
+export const APP_VERSION = '5.5.1';
+export const APP_BUILD = 'v551';
 export const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-export const APP_CACHE_NAME = 'vocab-pro-app-v433';
+export const APP_CACHE_NAME = 'vocab-pro-app-v551';
 
 export const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=433',
-  './dist/app.bundle.js?v=433',
+  './css/app.css?v=551',
+  './dist/app.bundle.js?v=551',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -22,7 +24,8 @@ export const CORE_OFFLINE_ASSETS = [
   './data/vocab_enrich.js?v=400',
   './data/cet6_clusters.js?v=400',
   './data/wanglu_context.js?v=424',
-  './data/cet6_listening_data.js?v=433'
+  './data/cet6_listening_data.js?v=520',
+  './data/cet6_wt_data.js?v=540'
 ];
 
 export const OPTIONAL_OFFLINE_ASSETS = [
@@ -51,6 +54,78 @@ export const OPTIONAL_OFFLINE_ASSETS = [
 
 let deferredInstallPrompt = null;
 let pwaInitialized = false;
+let _latestRemoteInfo = null;
+
+export function getLatestVersionInfo() {
+  return _latestRemoteInfo;
+}
+
+export async function checkForNewVersion() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(`./version.json?_t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!res || !res.ok) return { online: false, currentVersion: APP_VERSION, currentBuild: APP_BUILD, hasUpdate: false };
+    const data = await res.json();
+    const remoteBuild = String((data && data.build) || '').trim();
+    const remoteVersion = String((data && data.version) || remoteBuild || APP_VERSION).trim();
+    const info = {
+      online: true,
+      currentVersion: APP_VERSION,
+      currentBuild: APP_BUILD,
+      remoteVersion,
+      remoteBuild,
+      hasUpdate: !!(remoteBuild && remoteBuild !== APP_BUILD),
+      notes: String((data && data.notes) || '')
+    };
+    _latestRemoteInfo = info;
+    return info;
+  } catch (e) {
+    return { online: false, currentVersion: APP_VERSION, currentBuild: APP_BUILD, hasUpdate: false };
+  }
+}
+
+export async function forceUpdateToLatest(onStatus = null) {
+  const report = (msg) => {
+    if (onStatus) {
+      try { onStatus(msg); } catch (e) {}
+    }
+  };
+  report('正在检测网络与最新版本…');
+  const check = await checkForNewVersion();
+  if (!check.online) {
+    throw new Error('当前未联网，已完整保留现有离线缓存，请联网后再刷新版本');
+  }
+
+  report('正在清理旧版页面缓存（保留学习进度、AI Key 与离线语音包）…');
+  if (typeof caches !== 'undefined') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith('vocab-pro-app-'))
+          .map((k) => caches.delete(k))
+      );
+    } catch (e) {}
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    report('正在重置旧版离线引擎…');
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+    } catch (e) {}
+  }
+
+  report('正在加载最新版本…');
+  const target = `${location.pathname}?_upd=${Date.now()}${location.hash || ''}`;
+  location.replace(target);
+  return check;
+}
 
 export function initPwa() {
   if (pwaInitialized || typeof window === 'undefined') return;

@@ -107,20 +107,20 @@ export function renderDashboard() {
 
     <div class="section-title"><h2>快捷入口</h2></div>
     <div class="action-grid">
+      <button class="card action-card" type="button" data-action="nav" data-to="cet6-wt">
+        <span class="action-card-icon">${uiIcon('edit', 17)}</span>
+        <span class="action-card-title">六级写译特训</span>
+        <span class="muted small">800 真题词 · 整句中英互译</span>
+      </button>
       <button class="card action-card" type="button" data-action="nav" data-to="cet6-listening">
         <span class="action-card-icon">${uiIcon('target', 17)}</span>
-        <span class="action-card-title">六级听力特训</span>
-        <span class="muted small">800 真题词 · 400 技巧微真题</span>
+        <span class="action-card-title">六级听力精听</span>
+        <span class="muted small">800 极短句 · 400 男女慢速对话</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="listening">
         <span class="action-card-icon">${uiIcon('headphones', 17)}</span>
         <span class="action-card-title">雅思听力填空</span>
-        <span class="muted small">${esc(lstLabel)}</span>
-      </button>
-      <button class="card action-card" type="button" data-action="nav" data-to="study/oral">
-        <span class="action-card-icon">${uiIcon('message', 17)}</span>
-        <span class="action-card-title">16周出国口语</span>
-        <span class="muted small">神经语音跟读 · 遮挡训练</span>
+        <span class="muted small">5873 词 · 滚雪球 / 选词 / 提示填空</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="errors">
         <span class="action-card-icon">${uiIcon('rotate-ccw', 17)}</span>

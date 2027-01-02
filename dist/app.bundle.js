@@ -2738,19 +2738,55 @@ async function getClientAudioCacheCount() {
     } catch (e) { resolve(0); }
   });
 }
+
+const NATIVE_RATE_PRESETS = [
+  { mult: 0.7, param: '-30%' },
+  { mult: 0.75, param: '-25%' },
+  { mult: 0.8, param: '-20%' },
+  { mult: 0.85, param: '-15%' },
+  { mult: 0.9, param: '-10%' },
+  { mult: 1.0, param: '+0%' },
+  { mult: 1.1, param: '+10%' },
+  { mult: 1.15, param: '+15%' },
+  { mult: 1.2, param: '+20%' },
+  { mult: 1.25, param: '+25%' }
+];
+
+function resolveNativeRate(rate) {
+  const r = Number(rate);
+  if (!Number.isFinite(r) || (r >= 0.97 && r <= 1.03)) return { mult: 1.0, param: '+0%' };
+  let best = NATIVE_RATE_PRESETS[5];
+  let bestDiff = Infinity;
+  for (const p of NATIVE_RATE_PRESETS) {
+    const d = Math.abs(p.mult - r);
+    if (d < bestDiff) { bestDiff = d; best = p; }
+  }
+  return best;
+}
+
+function neuralCacheKey(voiceId, text, rateParam = '+0%') {
+  return rateParam && rateParam !== '+0%'
+    ? `neural::${voiceId}::${rateParam}::${text}`
+    : `neural::${voiceId}::${text}`;
+}
 async function countCachedNeuralTexts(texts = [], opts = {}) {
   const seen = new Set();
   const keys = [];
   let resolvedVoice = 'en-US-AvaNeural';
   for (const raw of texts) {
-    const text = normalizeSpeechText(raw);
+    const rawStr = typeof raw === 'object' && raw ? (raw.text || raw.headword || raw.en || '') : raw;
+    const text = normalizeSpeechText(rawStr);
     if (!text) continue;
-    const { voiceId } = resolveVoiceAndAccent(opts);
+    const itemOpts = typeof raw === 'object' && raw && raw.voiceId ? Object.assign({}, opts, { voiceId: raw.voiceId }) : opts;
+    const { voiceId } = resolveVoiceAndAccent(itemOpts);
+    const { param: rateParam } = resolveNativeRate(
+      (typeof raw === 'object' && raw && raw.rate != null) ? raw.rate : opts.rate
+    );
     resolvedVoice = voiceId;
-    const key = `neural::${voiceId}::${text}`;
+    const key = neuralCacheKey(voiceId, text, rateParam);
     if (seen.has(key)) continue;
     seen.add(key);
-    keys.push({ key, text, voiceId });
+    keys.push({ key, text, voiceId, rateParam });
   }
   if (!keys.length) return { cached: 0, total: 0, voiceId: resolvedVoice };
   let cached = 0;
@@ -2759,11 +2795,18 @@ async function countCachedNeuralTexts(texts = [], opts = {}) {
     if (memLru.has(item.key)) { cached++; continue; }
     const b = await idbGet(item.key);
     if (b) { cached++; continue; }
+    // Fall back to +0% clip if present (keeps offline .vpack readiness accurate)
     let hit = false;
-    for (const fv of fallbackVoices) {
-      if (fv === item.voiceId) continue;
-      const fk = `neural::${fv}::${item.text}`;
-      if (memLru.has(fk) || await idbGet(fk)) { hit = true; break; }
+    if (item.rateParam !== '+0%') {
+      const baseKey = neuralCacheKey(item.voiceId, item.text, '+0%');
+      if (memLru.has(baseKey) || await idbGet(baseKey)) hit = true;
+    }
+    if (!hit) {
+      for (const fv of fallbackVoices) {
+        if (fv === item.voiceId) continue;
+        const fk = neuralCacheKey(fv, item.text, '+0%');
+        if (memLru.has(fk) || await idbGet(fk)) { hit = true; break; }
+      }
     }
     if (hit) cached++;
   }
@@ -3016,30 +3059,42 @@ async function findCachedFallbackVoice(text, primaryVoiceId) {
   return null;
 }
 
-async function getNeuralBlob(text, voiceId, signal) {
-  const key = `neural::${voiceId}::${text}`;
-  if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache' };
+async function getNeuralBlob(text, voiceId, signal, rateParam = '+0%') {
+  const key = neuralCacheKey(voiceId, text, rateParam);
+  if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache', nativeRated: true };
 
   const cachedBlob = await idbGet(key);
   if (cachedBlob) {
-    return { url: putMemLru(key, cachedBlob), source: 'idb' };
+    return { url: putMemLru(key, cachedBlob), source: 'idb', nativeRated: true };
   }
 
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const tryBaseFallback = async () => {
+    if (rateParam !== '+0%') {
+      const baseKey = neuralCacheKey(voiceId, text, '+0%');
+      if (memLru.has(baseKey)) return { url: memLru.get(baseKey).url, source: 'cache-base', nativeRated: false };
+      const baseBlob = await idbGet(baseKey);
+      if (baseBlob) return { url: putMemLru(baseKey, baseBlob), source: 'idb-base', nativeRated: false };
+    }
+    const fb = await findCachedFallbackVoice(text, voiceId);
+    return fb ? { url: fb.url, source: fb.source, nativeRated: false } : null;
+  };
 
   if (!localTtsAvailable && (isOffline || cloudTtsFailed)) {
-    const fb = await findCachedFallbackVoice(text, voiceId);
+    const fb = await tryBaseFallback();
     if (fb) return fb;
   }
+
+  const rateQs = rateParam && rateParam !== '+0%' ? `&rate=${encodeURIComponent(rateParam)}` : '';
 
   // Try local server.py /api/tts first
   if (localTtsAvailable) {
     try {
-      const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}${rateQs}`;
       const blob = await fetchWithTimeout(url, 8000, signal);
       idbPut(key, blob);
       rememberCachedVoice(voiceId);
-      return { url: putMemLru(key, blob), source: 'local-neural' };
+      return { url: putMemLru(key, blob), source: 'local-neural', nativeRated: true };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
     }
@@ -3048,11 +3103,11 @@ async function getNeuralBlob(text, voiceId, signal) {
   // Try Cloud /api/tts if not on localhost or local failed
   if (!cloudTtsFailed && !isOffline) {
     try {
-      const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}${rateQs}`;
       const blob = await fetchWithTimeout(url, 3500, signal);
       idbPut(key, blob);
       rememberCachedVoice(voiceId);
-      return { url: putMemLru(key, blob), source: 'cloud-neural' };
+      return { url: putMemLru(key, blob), source: 'cloud-neural', nativeRated: true };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
       cloudTtsFailed = true;
@@ -3060,7 +3115,7 @@ async function getNeuralBlob(text, voiceId, signal) {
     }
   }
 
-  return await findCachedFallbackVoice(text, voiceId);
+  return await tryBaseFallback();
 }
 
 function youdaoUrl(text, accent) {
@@ -3205,10 +3260,15 @@ async function speak(rawText, opts = {}) {
 
   notifySpeaking(wid, true);
 
+  const { mult: nativeMult, param: rateParam } = resolveNativeRate(rate);
+
   const tryNeural = async () => {
-    const clip = await getNeuralBlob(text, voiceId, ctrl.signal);
+    const clip = await getNeuralBlob(text, voiceId, ctrl.signal, rateParam);
     if (!clip || mySeq !== genSeq) return false;
-    await playAudioUrl(clip.url, rate, mySeq);
+    const audioRate = clip.nativeRated
+      ? (Math.abs(rate - nativeMult) < 0.015 ? 1.0 : clamp(rate / nativeMult, 0.85, 1.15))
+      : rate;
+    await playAudioUrl(clip.url, audioRate, mySeq);
     return true;
   };
 
@@ -3281,12 +3341,17 @@ function preloadItems(items = [], opts = {}) {
 
   const prepared = [];
   for (const raw of items.slice(0, 6)) {
-    const text = normalizeSpeechText(typeof raw === 'string' ? raw : (raw.headword || raw.en || ''));
+    const text = normalizeSpeechText(typeof raw === 'string' ? raw : (raw.text || raw.headword || raw.en || ''));
     if (!text) continue;
     const { voiceId } = resolveVoiceAndAccent(
-      typeof raw === 'object' ? Object.assign({}, opts, { examType: raw.examType, bookId: raw.bookId }) : opts
+      typeof raw === 'object' && raw
+        ? Object.assign({}, opts, { examType: raw.examType, bookId: raw.bookId, voiceId: raw.voiceId || opts.voiceId })
+        : opts
     );
-    prepared.push({ text, voice: voiceId });
+    const { param: rateParam } = resolveNativeRate(
+      (typeof raw === 'object' && raw && raw.rate != null) ? raw.rate : opts.rate
+    );
+    prepared.push({ text, voice: voiceId, rate: rateParam });
   }
   if (!prepared.length) return;
 
@@ -3300,9 +3365,9 @@ function preloadItems(items = [], opts = {}) {
 
     // Also pull the next 2 directly into client IndexedDB/LRU cache
     prepared.slice(0, 2).forEach((it) => {
-      const key = `neural::${it.voice}::${it.text}`;
+      const key = neuralCacheKey(it.voice, it.text, it.rate);
       if (!memLru.has(key)) {
-        getNeuralBlob(it.text, it.voice, null).catch(() => {});
+        getNeuralBlob(it.text, it.voice, null, it.rate).catch(() => {});
       }
     });
   }
@@ -3317,16 +3382,21 @@ async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, s
   const seenKeys = new Set();
 
   for (const w of words) {
-    const raw = typeof w === 'string' ? w : (w && (w.headword || w.en));
+    const raw = typeof w === 'string' ? w : (w && (w.text || w.headword || w.en));
     const text = normalizeSpeechText(raw);
     if (!text) continue;
     const { voiceId } = resolveVoiceAndAccent(
-      typeof w === 'object' && w ? Object.assign({}, opts, { examType: w.examType, bookId: w.bookId }) : opts
+      typeof w === 'object' && w
+        ? Object.assign({}, opts, { examType: w.examType, bookId: w.bookId, voiceId: w.voiceId || opts.voiceId })
+        : opts
     );
-    const key = `neural::${voiceId}::${text}`;
+    const { param: rateParam } = resolveNativeRate(
+      (typeof w === 'object' && w && w.rate != null) ? w.rate : opts.rate
+    );
+    const key = neuralCacheKey(voiceId, text, rateParam);
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    tasks.push({ key, text, voiceId });
+    tasks.push({ key, text, voiceId, rateParam });
   }
 
   const total = tasks.length;
@@ -3362,7 +3432,8 @@ async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = null, s
             ok = true;
           } else {
             const base = localTtsAvailable ? '/api/tts' : getCloudTtsApi();
-            const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}`;
+            const rateQs = item.rateParam && item.rateParam !== '+0%' ? `&rate=${encodeURIComponent(item.rateParam)}` : '';
+            const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}${rateQs}`;
             const blob = await fetchWithTimeout(url, localTtsAvailable ? 15000 : 7000, signal);
             await idbPut(item.key, blob);
             newlyCached++;
@@ -3705,6 +3776,365 @@ exports.cloudSync = cloudSync;
 exports.initAutoSync = initAutoSync;
 
     },
+    "src/core/ai.js": function (exports, __req) {
+// ============================================================
+// AI Writing & Translation Grading Engine (v5.5.0)
+// - Defaults to DeepSeek (deepseek-chat, VPN-free in China, CORS-enabled)
+// - Also supports SiliconFlow & any OpenAI-compatible HTTPS API
+// - Local dev: auto-uses server.py `/api/ai-grade` proxy when `.ai_local_key` exists
+// - Mobile / GitHub Pages: calls API directly with key stored ONLY in localStorage
+// - NEVER written into git repo, backups, or cloud sync!
+// ============================================================
+
+const AI_CFG_KEY = 'vocab_pro_ai_cfg_v1';
+const AI_PRESETS = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek（推荐 · 国内免 VPN 直连）',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat'
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动 SiliconFlow（国内免 VPN）',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'Qwen/Qwen2.5-7B-Instruct'
+  },
+  {
+    id: 'custom',
+    label: '自定义 OpenAI 兼容接口',
+    baseUrl: '',
+    model: ''
+  }
+];
+
+let _localAiReady = false;
+let _probePromise = null;
+function getAiConfig() {
+  const def = {
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-chat',
+    apiKey: '',
+    autoGrade: true
+  };
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_CFG_KEY) || '{}');
+    if (raw && typeof raw === 'object') {
+      return {
+        provider: raw.provider || def.provider,
+        baseUrl: typeof raw.baseUrl === 'string' && raw.baseUrl.trim() ? raw.baseUrl.trim() : def.baseUrl,
+        model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : def.model,
+        apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
+        autoGrade: raw.autoGrade !== false
+      };
+    }
+  } catch (e) {}
+  return def;
+}
+function saveAiConfig(patch = {}) {
+  const cur = getAiConfig();
+  const next = {
+    provider: patch.provider !== undefined ? String(patch.provider) : cur.provider,
+    baseUrl: patch.baseUrl !== undefined ? String(patch.baseUrl).trim().replace(/\/+$/, '') : cur.baseUrl,
+    model: patch.model !== undefined ? String(patch.model).trim() : cur.model,
+    apiKey: patch.apiKey !== undefined ? String(patch.apiKey).trim() : cur.apiKey,
+    autoGrade: patch.autoGrade !== undefined ? !!patch.autoGrade : cur.autoGrade
+  };
+  if (!next.baseUrl && next.provider === 'deepseek') next.baseUrl = 'https://api.deepseek.com';
+  if (!next.model && next.provider === 'deepseek') next.model = 'deepseek-chat';
+  try { localStorage.setItem(AI_CFG_KEY, JSON.stringify(next)); } catch (e) {}
+  return next;
+}
+function clearAiKey() {
+  return saveAiConfig({ apiKey: '' });
+}
+async function probeLocalAi(force = false) {
+  if (_probePromise && !force) return _probePromise;
+  _probePromise = (async () => {
+    try {
+      const host = (typeof location !== 'undefined' && location.hostname) || '';
+      const isLocal = host === '127.0.0.1' || host === 'localhost' || /^192\.168\.|^10\.|^172\./.test(host);
+      if (!isLocal) {
+        _localAiReady = false;
+        return false;
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 1800);
+      const res = await fetch('/api/health', { signal: ctrl.signal, cache: 'no-store' });
+      clearTimeout(timer);
+      if (!res.ok) { _localAiReady = false; return false; }
+      const data = await res.json();
+      _localAiReady = !!(data && data.aiReady);
+      return _localAiReady;
+    } catch (e) {
+      _localAiReady = false;
+      return false;
+    }
+  })();
+  return _probePromise;
+}
+function getAiStatus() {
+  const cfg = getAiConfig();
+  const hasClientKey = !!(cfg.apiKey && cfg.apiKey.length >= 10);
+  const ready = hasClientKey || _localAiReady;
+  let label = '未配置 Key';
+  if (hasClientKey) label = `已配置本机 Key · 免 VPN 直连 (${cfg.model})`;
+  else if (_localAiReady) label = `本地 DeepSeek 引擎已就绪 (${cfg.model})`;
+  return {
+    ready,
+    localReady: _localAiReady,
+    hasClientKey,
+    provider: cfg.provider,
+    model: cfg.model,
+    baseUrl: cfg.baseUrl,
+    autoGrade: cfg.autoGrade,
+    label
+  };
+}
+
+function buildEndpoint(baseUrl) {
+  const clean = String(baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+  return clean.endsWith('/chat/completions') ? clean : `${clean}/chat/completions`;
+}
+
+async function fetchJsonWithTimeout(url, options, timeoutMs = 45000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: ctrl.signal });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (e) {}
+    if (!res.ok) {
+      const msg = (json && json.error && (json.error.message || json.error)) || `请求失败（HTTP ${res.status}）`;
+      throw new Error(String(msg));
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function callAiChat(messages, opts = {}) {
+  const cfg = getAiConfig();
+  const jsonMode = !!opts.jsonMode;
+  const temperature = typeof opts.temperature === 'number' ? opts.temperature : 0.2;
+  const maxTokens = typeof opts.maxTokens === 'number' ? opts.maxTokens : 900;
+  const hasClientKey = !!(cfg.apiKey && cfg.apiKey.length >= 10);
+
+  if (!hasClientKey && !_localAiReady) {
+    await probeLocalAi(true);
+  }
+
+  const basePayload = {
+    model: cfg.model || 'deepseek-chat',
+    messages,
+    temperature,
+    max_tokens: maxTokens
+  };
+  if (jsonMode) {
+    basePayload.response_format = { type: 'json_object' };
+  }
+
+  // Path 1: Client-side key -> direct HTTPS call (works VPN-free on GitHub Pages / mobile!)
+  if (hasClientKey) {
+    const endpoint = buildEndpoint(cfg.baseUrl);
+    try {
+      const data = await fetchJsonWithTimeout(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify(basePayload)
+      });
+      return extractAssistantContent(data);
+    } catch (directErr) {
+      // If local server proxy is alive, fall back seamlessly (avoids restrictive WebView CORS issues)
+      if (_localAiReady) {
+        const data = await fetchJsonWithTimeout('/api/ai-grade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...basePayload, baseUrl: cfg.baseUrl, apiKey: cfg.apiKey })
+        });
+        return extractAssistantContent(data);
+      }
+      throw directErr;
+    }
+  }
+
+  // Path 2: Local server proxy using `.ai_local_key` (never exposed to browser)
+  if (_localAiReady) {
+    const data = await fetchJsonWithTimeout('/api/ai-grade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...basePayload, baseUrl: cfg.baseUrl })
+    });
+    return extractAssistantContent(data);
+  }
+
+  throw new Error('请先在「设置中心」填写 DeepSeek API Key 开启 AI 批改');
+}
+
+function extractAssistantContent(data) {
+  const txt = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+  if (!txt || typeof txt !== 'string') throw new Error('AI 未返回有效文本内容，请重试');
+  return txt.trim();
+}
+
+function parseJsonSafe(raw) {
+  const s = String(raw || '').trim();
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : s;
+  try {
+    return JSON.parse(candidate);
+  } catch (e) {
+    const first = candidate.indexOf('{');
+    const last = candidate.lastIndexOf('}');
+    if (first >= 0 && last > first) {
+      return JSON.parse(candidate.slice(first, last + 1));
+    }
+    throw new Error('AI 返回格式解析失败，请点击重试');
+  }
+}
+async function testAiConnection() {
+  const t0 = Date.now();
+  const reply = await callAiChat([
+    { role: 'user', content: '请只回复两个字：连接成功' }
+  ], { temperature: 0, maxTokens: 20 });
+  return { ok: true, ms: Date.now() - t0, reply: reply.slice(0, 40) };
+}
+async function gradeTranslation({ dir, zh, en, userText, targetWord = '', refNote = '' }) {
+  const isZh2En = dir !== 'en2zh';
+  const sysPrompt = isZh2En
+    ? `你是一位经验丰富的大学英语六级（CET-6）阅卷专家兼英语写作私教。请批改学生的整句【汉译英】作答。
+核心原则：
+1. 绝不死扣参考范文！学生的译法可能与参考范文用词或句式完全不同，只要语义准确、语法正确、自然通顺，就必须判为 "correct"（译法不同但正确地道）。
+2. 如果意思基本准确，但存在小瑕疵、中式英语（Chinglish）、不够地道的搭配或轻微语法错误，判为 "partial"。
+3. 如果存在核心语义误译/漏译或严重语法硬伤，判为 "wrong"。
+4. 教学必须紧扣学生实际写出的原句，讲清“错在哪里、这个知识点原本该怎么用”，再给出“基于学生原句最小改动的提分版”。
+
+请严格只输出如下 JSON（不要任何多余解释文字）：
+{
+  "verdict": "correct" | "partial" | "wrong",
+  "verdictLabel": "如：译法不同但正确地道 / 基本正确但有扣分点 / 存在关键错误",
+  "score": 0到15之间的整数（按六级翻译15分制单句估分）,
+  "summary": "一句简洁精准的总评（20-60字，明确回答学生的译法算不算对、主要亮点或问题）",
+  "issues": [
+    {
+      "type": "语法错误" | "搭配不当" | "漏译/误译" | "翻译腔" | "拼写/词形" | "表达可升级",
+      "excerpt": "学生原句中的问题片段（如整体很棒也可留空字符串）",
+      "fix": "建议改成什么",
+      "rule": "讲透背后知识点（为什么这么改、平时怎么记，20-70字）"
+    }
+  ],
+  "polished": "基于学生原句最小改动的六级高分版本（如果学生已非常地道，可微调或保持）",
+  "whyBetter": "简要说明改动带来的提升（15-45字）"
+}
+注意：issues 最多 4 条，不要照抄参考范文敷衍。`
+    : `你是一位经验丰富的英汉翻译专家兼大学英语六级（CET-6）教师。请批改学生的整句【英译汉】作答。
+核心原则：
+1. 绝不死扣参考译文！同一句英文可以有多种地道中文表达，只要准确传达原意、符合汉语习惯、没有翻译腔，就必须判为 "correct"。
+2. 如果意思大致对，但有明显翻译腔（逐字硬译、欧化长定语）、用词生硬或漏掉细微逻辑，判为 "partial"。
+3. 如果理解错核心意思、逻辑反转、严重漏译或错译关键术语，判为 "wrong"。
+4. 教学必须紧扣学生实际写出的译文，讲清原文结构和翻译技巧（拆句、转词性、无灵转有灵、增减词等），再给出“基于学生译文最小润色的地道版”。
+
+请严格只输出如下 JSON（不要任何多余解释文字）：
+{
+  "verdict": "correct" | "partial" | "wrong",
+  "verdictLabel": "如：译法不同但地道流畅 / 意思对但略带翻译腔 / 存在理解偏差",
+  "score": 0到15之间的整数（按15分制单句估分）,
+  "summary": "一句简洁精准的总评（20-60字）",
+  "issues": [
+    {
+      "type": "漏译/误译" | "翻译腔" | "搭配不当" | "语法错误" | "表达可升级",
+      "excerpt": "学生译文中的问题片段",
+      "fix": "建议改成什么",
+      "rule": "讲透原文语法/逻辑与地道汉译技巧（20-70字）"
+    }
+  ],
+  "polished": "基于学生译文最小润色的地道中文版本",
+  "whyBetter": "简要说明润色后的流畅度或准确度提升（15-45字）"
+}
+注意：issues 最多 4 条。`;
+
+  const userPrompt = [
+    `【题型】${isZh2En ? '整句汉译英' : '整句英译汉'}`,
+    isZh2En ? `【原中文句】${zh}` : `【原英文句】${en}`,
+    isZh2En ? `【参考英文范句（仅作语义基准，不要求一致）】${en}` : `【参考中文译文（仅作语义基准，不要求一致）】${zh}`,
+    targetWord ? `【本句考察目标词】${targetWord}` : '',
+    refNote ? `【原题核心考点】${refNote}` : '',
+    `【学生的实际作答】${userText}`
+  ].filter(Boolean).join('\n');
+
+  const raw = await callAiChat([
+    { role: 'system', content: sysPrompt },
+    { role: 'user', content: userPrompt }
+  ], { jsonMode: true, temperature: 0.2, maxTokens: 900 });
+
+  const parsed = parseJsonSafe(raw);
+  const verdict = ['correct', 'partial', 'wrong'].includes(parsed.verdict) ? parsed.verdict : 'partial';
+  const score = Math.max(0, Math.min(15, Math.round(Number(parsed.score) || (verdict === 'correct' ? 13 : (verdict === 'partial' ? 9 : 5)))));
+
+  return {
+    verdict,
+    verdictLabel: String(parsed.verdictLabel || (verdict === 'correct' ? '译法正确地道' : (verdict === 'partial' ? '基本正确但有瑕疵' : '存在关键错误'))),
+    score,
+    summary: String(parsed.summary || ''),
+    issues: Array.isArray(parsed.issues) ? parsed.issues.slice(0, 4).map((x) => ({
+      type: String(x.type || '表达可升级'),
+      excerpt: String(x.excerpt || ''),
+      fix: String(x.fix || ''),
+      rule: String(x.rule || '')
+    })) : [],
+    polished: String(parsed.polished || ''),
+    whyBetter: String(parsed.whyBetter || '')
+  };
+}
+async function askAiFollowup({ dir, zh, en, userText, gradeResult, history = [], question }) {
+  const isZh2En = dir !== 'en2zh';
+  const sysPrompt = `你是一位耐心、专业、善于举一反三的大学英语六级（CET-6）写作与翻译老师。
+学生刚完成一道${isZh2En ? '汉译英' : '英译汉'}单句练习，现在正在针对这句题目和自己的作答向你追问。
+回答要求：
+- 直接切入问题，清晰通俗，有理有据（必要时给 1 个简洁对比示例）；
+- 控制在 80–220 字之间，排版简洁，不要寒暄废话。`;
+
+  const contextMsg = [
+    `【原题】${isZh2En ? zh : en}`,
+    `【参考译文】${isZh2En ? en : zh}`,
+    userText ? `【学生原作答】${userText}` : '',
+    gradeResult ? `【先前批改结论】${gradeResult.verdictLabel}（${gradeResult.score}/15分）：${gradeResult.summary}` : ''
+  ].filter(Boolean).join('\n');
+
+  const messages = [
+    { role: 'system', content: sysPrompt },
+    { role: 'user', content: `这是当前练习题的上下文：\n${contextMsg}` },
+    { role: 'assistant', content: '明白，请直接提问。' }
+  ];
+
+  const recent = Array.isArray(history) ? history.slice(-6) : [];
+  for (const h of recent) {
+    if (h && (h.role === 'user' || h.role === 'assistant') && h.text) {
+      messages.push({ role: h.role, content: h.text });
+    }
+  }
+  messages.push({ role: 'user', content: String(question || '').trim() });
+
+  return await callAiChat(messages, { jsonMode: false, temperature: 0.35, maxTokens: 600 });
+}
+
+exports.getAiConfig = getAiConfig;
+exports.saveAiConfig = saveAiConfig;
+exports.clearAiKey = clearAiKey;
+exports.probeLocalAi = probeLocalAi;
+exports.getAiStatus = getAiStatus;
+exports.callAiChat = callAiChat;
+exports.testAiConnection = testAiConnection;
+exports.gradeTranslation = gradeTranslation;
+exports.askAiFollowup = askAiFollowup;
+exports.AI_PRESETS = AI_PRESETS;
+
+    },
     "src/core/pwa.js": function (exports, __req) {
 // ============================================================
 // Offline-First PWA Manager (v3.3 / v306)
@@ -3712,14 +4142,16 @@ exports.initAutoSync = initAutoSync;
 // - Requests navigator.storage.persist() to protect cache & IndexedDB
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
+const APP_VERSION = '5.5.1';
+const APP_BUILD = 'v551';
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v433';
+const APP_CACHE_NAME = 'vocab-pro-app-v551';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=433',
-  './dist/app.bundle.js?v=433',
+  './css/app.css?v=551',
+  './dist/app.bundle.js?v=551',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -3728,7 +4160,8 @@ const CORE_OFFLINE_ASSETS = [
   './data/vocab_enrich.js?v=400',
   './data/cet6_clusters.js?v=400',
   './data/wanglu_context.js?v=424',
-  './data/cet6_listening_data.js?v=433'
+  './data/cet6_listening_data.js?v=520',
+  './data/cet6_wt_data.js?v=540'
 ];
 const OPTIONAL_OFFLINE_ASSETS = [
   './icons/icon-180.png?v=413',
@@ -3756,6 +4189,75 @@ const OPTIONAL_OFFLINE_ASSETS = [
 
 let deferredInstallPrompt = null;
 let pwaInitialized = false;
+let _latestRemoteInfo = null;
+function getLatestVersionInfo() {
+  return _latestRemoteInfo;
+}
+async function checkForNewVersion() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(`./version.json?_t=${Date.now()}`, {
+      cache: 'no-store',
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!res || !res.ok) return { online: false, currentVersion: APP_VERSION, currentBuild: APP_BUILD, hasUpdate: false };
+    const data = await res.json();
+    const remoteBuild = String((data && data.build) || '').trim();
+    const remoteVersion = String((data && data.version) || remoteBuild || APP_VERSION).trim();
+    const info = {
+      online: true,
+      currentVersion: APP_VERSION,
+      currentBuild: APP_BUILD,
+      remoteVersion,
+      remoteBuild,
+      hasUpdate: !!(remoteBuild && remoteBuild !== APP_BUILD),
+      notes: String((data && data.notes) || '')
+    };
+    _latestRemoteInfo = info;
+    return info;
+  } catch (e) {
+    return { online: false, currentVersion: APP_VERSION, currentBuild: APP_BUILD, hasUpdate: false };
+  }
+}
+async function forceUpdateToLatest(onStatus = null) {
+  const report = (msg) => {
+    if (onStatus) {
+      try { onStatus(msg); } catch (e) {}
+    }
+  };
+  report('正在检测网络与最新版本…');
+  const check = await checkForNewVersion();
+  if (!check.online) {
+    throw new Error('当前未联网，已完整保留现有离线缓存，请联网后再刷新版本');
+  }
+
+  report('正在清理旧版页面缓存（保留学习进度、AI Key 与离线语音包）…');
+  if (typeof caches !== 'undefined') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k.startsWith('vocab-pro-app-'))
+          .map((k) => caches.delete(k))
+      );
+    } catch (e) {}
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    report('正在重置旧版离线引擎…');
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+    } catch (e) {}
+  }
+
+  report('正在加载最新版本…');
+  const target = `${location.pathname}?_upd=${Date.now()}${location.hash || ''}`;
+  location.replace(target);
+  return check;
+}
 function initPwa() {
   if (pwaInitialized || typeof window === 'undefined') return;
   pwaInitialized = true;
@@ -3917,11 +4419,16 @@ async function warmOfflineCache(onProgress = null) {
   return { done, total, failed, readiness };
 }
 
+exports.getLatestVersionInfo = getLatestVersionInfo;
+exports.checkForNewVersion = checkForNewVersion;
+exports.forceUpdateToLatest = forceUpdateToLatest;
 exports.initPwa = initPwa;
 exports.getEnvFlags = getEnvFlags;
 exports.promptPwaInstall = promptPwaInstall;
 exports.getOfflineReadiness = getOfflineReadiness;
 exports.warmOfflineCache = warmOfflineCache;
+exports.APP_VERSION = APP_VERSION;
+exports.APP_BUILD = APP_BUILD;
 exports.PERM_PWA_URL = PERM_PWA_URL;
 exports.APP_CACHE_NAME = APP_CACHE_NAME;
 exports.CORE_OFFLINE_ASSETS = CORE_OFFLINE_ASSETS;
@@ -4000,7 +4507,8 @@ const ICON_PATHS = {
   'check-square': '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   square: '<rect x="3" y="3" width="18" height="18" rx="2.5"/>',
   'file-text': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>'
+  clock: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/>',
+  activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>'
 };
 function uiIcon(name, size = 16, cls = '') {
   const path = ICON_PATHS[name] || ICON_PATHS.sparkles;
@@ -4414,20 +4922,20 @@ function renderDashboard() {
 
     <div class="section-title"><h2>快捷入口</h2></div>
     <div class="action-grid">
+      <button class="card action-card" type="button" data-action="nav" data-to="cet6-wt">
+        <span class="action-card-icon">${uiIcon('edit', 17)}</span>
+        <span class="action-card-title">六级写译特训</span>
+        <span class="muted small">800 真题词 · 整句中英互译</span>
+      </button>
       <button class="card action-card" type="button" data-action="nav" data-to="cet6-listening">
         <span class="action-card-icon">${uiIcon('target', 17)}</span>
-        <span class="action-card-title">六级听力特训</span>
-        <span class="muted small">800 真题词 · 400 技巧微真题</span>
+        <span class="action-card-title">六级听力精听</span>
+        <span class="muted small">800 极短句 · 400 男女慢速对话</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="listening">
         <span class="action-card-icon">${uiIcon('headphones', 17)}</span>
         <span class="action-card-title">雅思听力填空</span>
-        <span class="muted small">${esc(lstLabel)}</span>
-      </button>
-      <button class="card action-card" type="button" data-action="nav" data-to="study/oral">
-        <span class="action-card-icon">${uiIcon('message', 17)}</span>
-        <span class="action-card-title">16周出国口语</span>
-        <span class="muted small">神经语音跟读 · 遮挡训练</span>
+        <span class="muted small">5873 词 · 滚雪球 / 选词 / 提示填空</span>
       </button>
       <button class="card action-card" type="button" data-action="nav" data-to="errors">
         <span class="action-card-icon">${uiIcon('rotate-ccw', 17)}</span>
@@ -9288,7 +9796,8 @@ const { getState, setSettings, exportFullBackup, importFullBackup, resetAll } = 
 const { exportSceneSyncObject, mergeSceneSyncObject } = __req("src/core/sceneStore.js");
 const { NEURAL_VOICES, getVoiceStatus, speak, getClientAudioCacheCount, clearClientAudioCache, resetCloudProbe, probeCapabilities, importVoicePackFile, refreshClientAudioStatus } = __req("src/core/speech.js");
 const { getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync } = __req("src/core/cloud.js");
-const { PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall } = __req("src/core/pwa.js");
+const { AI_PRESETS, getAiConfig, saveAiConfig, clearAiKey, getAiStatus, testAiConnection, probeLocalAi } = __req("src/core/ai.js");
+const { APP_VERSION, PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall, checkForNewVersion, forceUpdateToLatest } = __req("src/core/pwa.js");
 const { esc, downloadBlob, formatBytes } = __req("src/core/utils.js");
 const { confirmBox, toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");
@@ -9300,10 +9809,12 @@ function renderSettings() {
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
   const env = getEnvFlags();
+  const aiCfg = getAiConfig();
+  const aiStatus = getAiStatus();
 
   return `
     <div class="page-head">
-      <h1>设置中心 <span class="tag tag-blue">v4.3.3</span></h1>
+      <h1>设置中心 <span class="tag tag-blue">v${esc(APP_VERSION)}</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
@@ -9334,10 +9845,12 @@ function renderSettings() {
         </div>
       ` : ''}
 
-      <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
+      <div id="pwaStatusBox" class="small muted" style="margin-bottom:8px">正在检测离线缓存与桌面安装状态…</div>
+      <div id="pwaVersionLine" class="small" style="margin-bottom:12px;color:var(--text-secondary)">当前版本 <b>v${esc(APP_VERSION)}</b> · 刷新只会更新界面与题库，不会清空进度、错题、AI Key 或离线语音包。</div>
 
       <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('refresh', 14)} 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 14)} 刷新到最新版本</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('download', 14)} 一键补齐并验证离线缓存</button>
         <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('smartphone', 14)} 安装到手机桌面</button>
         <button class="btn btn-sm" type="button" data-action="copy-perm-url">${uiIcon('copy', 14)} 复制永久离线网址</button>
       </div>
@@ -9444,6 +9957,52 @@ function renderSettings() {
           <div class="muted small" style="margin-top:6px">提示：如手机首次打不开，请在 Windows 防火墙中允许 Python 或放行该端口。</div>
         </div>
       ` : ''}
+    </div>
+
+    <div class="section-title"><h2>${uiIcon('sparkles', 16)} AI 写译批改引擎（DeepSeek / 兼容接口）</h2></div>
+    <div class="card form-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <div>
+          <span class="tag ${aiStatus.ready ? 'tag-green' : 'tag-amber'}">${esc(aiStatus.label)}</span>
+          <div class="muted small" style="margin-top:4px">
+            ${aiStatus.hasClientKey
+              ? '手机与电脑均直接连接 HTTPS 官方接口（国内免 VPN，无需电脑开机），API Key 仅保存在本机浏览器。'
+              : (aiStatus.localReady
+                ? '当前已自动接入电脑本地代理 <code>/api/ai-grade</code>（无需在网页里填写 Key）；若在手机或 GitHub Pages 上使用，在下方粘贴一次 Key 即可免 VPN 直连。'
+                : '用于「六级写译特训」的整句逐句批改、六级估分与追问教学。API Key 仅保存在本机浏览器 localStorage，绝不上传 GitHub 或云同步备份。')}
+          </div>
+        </div>
+        <button class="btn btn-sm" type="button" data-action="ai-test-conn">${uiIcon('activity', 13)} 测试连接</button>
+      </div>
+
+      <div class="form-group">
+        <label>AI 服务商预设</label>
+        <select class="input" id="setAiProvider">
+          ${AI_PRESETS.map((p) => `<option value="${esc(p.id)}" ${aiCfg.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="form-group">
+          <label>API Base URL</label>
+          <input class="input" id="setAiBaseUrl" type="url" value="${esc(aiCfg.baseUrl)}" placeholder="https://api.deepseek.com">
+        </div>
+        <div class="form-group">
+          <label>模型名称</label>
+          <input class="input" id="setAiModel" type="text" value="${esc(aiCfg.model)}" placeholder="deepseek-chat">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>API Key（仅保存在本机浏览器，不进 GitHub / 备份）</label>
+        <input class="input" id="setAiKey" type="password" value="${esc(aiCfg.apiKey)}" placeholder="${aiStatus.localReady ? '本地电脑已自动就绪，手机使用请在此粘贴 sk-…' : '输入 sk-…（例如 DeepSeek API Key）'}">
+      </div>
+      <div class="form-group">
+        <label class="check"><input type="checkbox" id="setAiAutoGrade" ${aiCfg.autoGrade ? 'checked' : ''}> 整句写译提交后自动调用 AI 老师逐句批改</label>
+      </div>
+      <div class="btn-row tight">
+        <button class="btn btn-sm btn-primary" type="button" data-action="ai-save-cfg">${uiIcon('check', 13)} 保存 AI 配置</button>
+        <button class="btn btn-sm" type="button" data-action="ai-clear-key">${uiIcon('trash', 13)} 清空本机 Key</button>
+      </div>
+      <div class="muted small" id="aiTestStatus" style="margin-top:8px"></div>
     </div>
 
     <div class="section-title"><h2>${uiIcon('sliders', 16)} 判分与学习目标</h2></div>
@@ -9572,6 +10131,25 @@ function afterSettingsRender(rerender) {
   bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
   bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
   bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步' : '已关闭自动同步'); });
+  bind('setAiProvider', 'change', (el) => {
+    const preset = AI_PRESETS.find((p) => p.id === el.value);
+    if (preset && preset.id !== 'custom') {
+      const u = document.getElementById('setAiBaseUrl');
+      const m = document.getElementById('setAiModel');
+      if (u) u.value = preset.baseUrl;
+      if (m) m.value = preset.model;
+    }
+  });
+  bind('setAiAutoGrade', 'change', (el) => {
+    saveAiConfig({ autoGrade: el.checked });
+    toast(el.checked ? '已开启提交后自动 AI 批改' : '已改为手动点击 AI 批改');
+  });
+  probeLocalAi().then((ready) => {
+    const curBadge = document.querySelector('#aiTestStatus');
+    if (ready && curBadge && !curBadge.textContent) {
+      curBadge.textContent = '本地电脑检测：/api/ai-grade 已就绪。';
+    }
+  });
 
   getClientAudioCacheCount().then((cnt) => {
     const info = document.getElementById('audioCacheInfo');
@@ -9641,6 +10219,18 @@ function afterSettingsRender(rerender) {
     const box = document.getElementById('pwaStatusBox');
     if (box) box.innerHTML = formatPwaStatusHtml(r);
   });
+
+  checkForNewVersion().then((info) => {
+    const vl = document.getElementById('pwaVersionLine');
+    if (!vl) return;
+    if (!info.online) {
+      vl.innerHTML = `当前版本 <b>v${esc(APP_VERSION)}</b> · 当前离线（联网后可检测并刷新最新版）`;
+    } else if (info.hasUpdate) {
+      vl.innerHTML = `<span class="tag tag-amber">发现新版本 v${esc(info.remoteVersion)}</span> 点击「刷新到最新版本」即可一键拉取（不会清空进度、AI Key 或离线语音包）。`;
+    } else {
+      vl.innerHTML = `当前版本 <b>v${esc(APP_VERSION)}</b> · <b>已是最新版本 ✓</b>（刷新不会清空进度、AI Key 或离线语音包）`;
+    }
+  });
 }
 function handleSettingsAction(action, el, rerender) {
   switch (action) {
@@ -9652,6 +10242,20 @@ function handleSettingsAction(action, el, rerender) {
       } else {
         toast(`请复制网址：${PERM_PWA_URL}`);
       }
+      return true;
+    }
+    case 'pwa-force-update': {
+      const prog = document.getElementById('pwaActionProg');
+      if (prog) prog.textContent = '正在准备刷新到最新版本…';
+      toast('正在检测并拉取最新版本…');
+      forceUpdateToLatest((msg) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = msg;
+      }).catch((e) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = e.message;
+        toast(e.message, 'error', 4200);
+      });
       return true;
     }
     case 'pwa-warm-cache': {
@@ -9785,6 +10389,54 @@ function handleSettingsAction(action, el, rerender) {
       }).catch((e) => toast(`下载失败：${e.message}`, 'error', 4200));
       return true;
     }
+    case 'ai-save-cfg': {
+      const provider = (document.getElementById('setAiProvider')?.value || 'deepseek').trim();
+      const baseUrl = (document.getElementById('setAiBaseUrl')?.value || '').trim().replace(/\/+$/, '');
+      const model = (document.getElementById('setAiModel')?.value || '').trim();
+      const apiKey = (document.getElementById('setAiKey')?.value || '').trim();
+      const autoGrade = !!document.getElementById('setAiAutoGrade')?.checked;
+      if (baseUrl && !/^https:\/\//i.test(baseUrl)) {
+        toast('API Base URL 必须以 https:// 开头', 'error');
+        return true;
+      }
+      saveAiConfig({ provider, baseUrl, model, apiKey, autoGrade });
+      toast('AI 配置已保存（仅保存在本机浏览器）', 'success');
+      rerender();
+      return true;
+    }
+    case 'ai-clear-key': {
+      clearAiKey();
+      toast('已清空本机保存的 API Key');
+      rerender();
+      return true;
+    }
+    case 'ai-test-conn': {
+      const provider = (document.getElementById('setAiProvider')?.value || 'deepseek').trim();
+      const baseUrl = (document.getElementById('setAiBaseUrl')?.value || '').trim().replace(/\/+$/, '');
+      const model = (document.getElementById('setAiModel')?.value || '').trim();
+      const apiKey = (document.getElementById('setAiKey')?.value || '').trim();
+      const autoGrade = !!document.getElementById('setAiAutoGrade')?.checked;
+      if (baseUrl && !/^https:\/\//i.test(baseUrl)) {
+        toast('API Base URL 必须以 https:// 开头', 'error');
+        return true;
+      }
+      saveAiConfig({ provider, baseUrl, model, apiKey, autoGrade });
+      const statusEl = document.getElementById('aiTestStatus');
+      if (statusEl) statusEl.textContent = '正在测试 AI 接口连接…';
+      toast('正在测试 AI 连接…');
+      testAiConnection().then((res) => {
+        const msg = `连接成功 ✓（${res.ms} ms，回复：${res.reply}）`;
+        const elS = document.getElementById('aiTestStatus');
+        if (elS) elS.textContent = msg;
+        toast(msg, 'success', 3800);
+      }).catch((err) => {
+        const msg = `连接失败：${err.message}`;
+        const elS = document.getElementById('aiTestStatus');
+        if (elS) elS.textContent = msg;
+        toast(msg, 'error', 4500);
+      });
+      return true;
+    }
     case 'export-data': {
       const json = exportFullBackup(exportSceneSyncObject());
       const blob = new Blob([json], { type: 'application/json' });
@@ -9816,108 +10468,97 @@ exports.handleSettingsAction = handleSettingsAction;
     },
     "src/views/listening.js": function (exports, __req) {
 // ============================================================
-// Standalone Section: 雅思听力填空练习 (#/listening)
-// - Completely decoupled from vocabulary word list study
-// - Default SHUFFLED random order (anti-alphabet guessing) + reshuffle
-// - Pure "做一题看一题" instant feedback (no batch exam submission)
-// - Standard American Neural Voice (en-US) default for CET-6 / NECCS
-// - Switchable to British (en-GB) or US/UK alternating
-// - Live offline audio readiness count + 1-tap unit caching + .vpack guide
+// Standalone Section: 雅思听力精听填空 v5.2 (#/listening)
+// Matches CET-6 Listening Studio's beginner-friendly methodology across all 5,873 Wanglu words:
+// - Stage 0 (s0): 10-word Auditory Snowball (read-aloud -> shuffled blind quiz -> recycle misses)
+// - Stage 1 (s1, default): Listen & Pick Word (4 English choices, zero spelling pressure!)
+// - Stage 2 (s2): Hint-Assisted Blank Spelling (first-letter/length + optional Chinese hint)
+// - Diag (diag): 5-min 15-question 3-dimension diagnostic + personalized Rx + history
+// + Native neural slow prosody (0.8x default) + Word->Chunk->Sentence bridge + Ear-Blind Deck
 // ============================================================
-const { getState, isWangluGreen, toggleWangluGreen } = __req("src/core/store.js");
+const { getWord, isWangluGreen, toggleWangluGreen } = __req("src/core/store.js");
 const { speak, stopSpeech, preloadItems, cacheWordsNeuralAudio, countCachedNeuralTexts } = __req("src/core/speech.js");
 const { esc } = __req("src/core/utils.js");
 const { toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");
 const STATS_KEY = 'vocab_pro_listening_v1';
+const EARBLIND_KEY = 'vocab_pro_listening_earblind_v1';
+const DIAG_KEY = 'vocab_pro_listening_diag_v1';
+
+const SPEED_OPTIONS = [
+  { v: 0.7, label: '0.7x（极慢精听）' },
+  { v: 0.75, label: '0.75x（慢速）' },
+  { v: 0.8, label: '0.8x（基础推荐）' },
+  { v: 0.9, label: '0.9x（接近真题）' },
+  { v: 1.0, label: '1.0x（正常语速）' },
+  { v: 1.15, label: '1.15x（考场提速）' }
+];
+
+const CHUNK_FUNC_WORDS = new Set([
+  'a', 'an', 'the', 'to', 'in', 'at', 'on', 'of', 'for', 'with', 'from', 'about',
+  'be', 'is', 'are', 'was', 'were', 'very', 'so', 'too', 'not', 'no', 'my', 'your',
+  'his', 'her', 'our', 'their', 'this', 'that', 'take', 'make', 'give', 'get',
+  'have', 'keep', 'feel', 'look', 'stay', 'become', 'more', 'most', 'up', 'out',
+  'down', 'off', 'back', 'into', 'over', 'through', 'by', 'as', 'it'
+]);
 
 const lstState = {
   chapterId: 'ch3',
-  unitId: 'wanglu_3_2',     // or '__all_ch3__'
+  unitId: 'wanglu_3_2',
+  stage: 's1',              // 's0' | 's1' (default) | 's2' | 'diag'
   orderMode: 'shuffle',     // 'shuffle' (DEFAULT) | 'original'
-  scope: 'all',             // 'all' | '20' | '30' | '50' | 'weak'
-  promptView: 'note',       // 'note' | 'script'
+  scope: 'all',             // 'all' | '20' | '30' | '50' | 'weak' | 'earblind'
+  promptView: 'script',     // 'script' (default beginner-friendly) | 'note'
+  showZhHint: true,         // Show Chinese sentence meaning before answering
+  spellHint: true,          // First-letter + length hint in Stage 2
   accent: 'us',             // 'us' (default) | 'uk' | 'alt'
-  rate: 1.0,
+  rate: 0.8,                // Native neural slow default
   autoPlay: true,
-  deck: [],                 // ordered list of { unitId, item }
+  loopOne: false,
+  peekTranscript: false,
+  stepPhase: 1,             // 1: 盲听 | 2: 看原文跟听 | 3: 关字幕复听
+  deck: [],
   deckKey: '',
   idx: 0,
   inputVal: '',
   checked: false,
   isRight: false,
-  results: {},              // { [deckIdx]: { input, ok } }
+  results: {},              // { [deckIdx]: { input?, picked?, ok } }
+  s1OptionsMap: {},         // { [deckIdx]: [{ text, zh, ok }, ...] }
+  playSeq: 0,
+  playTimer: null,
   caching: false,
   cacheCtrl: null,
   cacheDone: 0,
   cacheTotal: 0,
-  cacheHit: -1,
-  cacheAll: 0
+  // Stage 0: 10-word Auditory Snowball
+  sbGroup: 0,               // 0..N | 'random' | 'earblind'
+  sbKey: '',
+  sbPhase: 'learn',         // 'learn' | 'quiz' | 'done'
+  sbItems: [],
+  sbLearnIdx: 0,
+  sbQueue: [],
+  sbCleared: {},
+  sbMissed: {},
+  sbRecycled: 0,
+  sbCurOpts: null,
+  sbFeedback: null,
+  // 5-Min Diagnostic
+  diagStatus: 'idle',       // 'idle' | 'running' | 'report'
+  diagRate: 0.85,
+  diagItems: [],
+  diagIdx: 0,
+  diagAnswers: []
 };
 
-function getData() {
-  return (typeof window !== 'undefined' && window.WANGLU_LISTENING_DATA) || null;
-}
-
-function loadStats() {
-  try {
-    const raw = localStorage.getItem(STATS_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch (e) {
-    return {};
-  }
-}
-
-function saveWordResult(wid, ok) {
-  if (!wid) return;
-  const stats = loadStats();
-  const prev = stats[wid] || { right: 0, wrong: 0, lastTs: 0 };
-  stats[wid] = {
-    right: (prev.right || 0) + (ok ? 1 : 0),
-    wrong: (prev.wrong || 0) + (ok ? 0 : 1),
-    lastOk: !!ok,
-    lastTs: Date.now()
-  };
-  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) {}
-}
-
-function reEsc(str) {
-  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function makeAnsRx(ans) {
-  const target = String(ans || '').trim();
-  if (!target) return null;
-  const prefix = /^[a-zA-Z0-9]/.test(target) ? '\\b' : '';
-  const suffix = /[a-zA-Z0-9]$/.test(target) ? '\\b' : '';
-  return new RegExp(`${prefix}${reEsc(target)}${suffix}`, 'i');
-}
-
-function normalizeAns(str) {
-  return String(str || '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s.,!?;:'"()\-]+|[\s.,!?;:'"()\-]+$/g, '')
-    .toLowerCase();
-}
-
-function checkAns(item, raw) {
-  const userNorm = normalizeAns(raw);
-  if (!userNorm) return false;
-  if (userNorm === normalizeAns(item && item.ans)) return true;
-  if (item && Array.isArray(item.accept)) {
-    return item.accept.some((a) => userNorm === normalizeAns(a));
-  }
-  return false;
-}
+function getData() { return (typeof window !== 'undefined' && window.WANGLU_LISTENING_DATA) || null; }
+function reEsc(s) { return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 function shuffleArray(arr) {
   const out = arr.slice();
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
+    const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
   }
   return out;
 }
@@ -9934,17 +10575,122 @@ function accentLabel() {
   return '美音';
 }
 
-function formatNoteHtml(rawNote) {
-  return String(rawNote || '').split('______').map((p) => esc(p)).join('<span class="ctx-blank">______</span>');
+function getWordZh(wid) {
+  const w = getWord(wid);
+  if (!w || !Array.isArray(w.senses) || !w.senses.length) return '';
+  return w.senses.map((s) => s.meaning).filter(Boolean).slice(0, 2).join('；').slice(0, 28);
 }
 
-function blankScript(rawScript, ans) {
+function getWordHeadword(item) {
+  const w = item && getWord(item.wid);
+  return (w && w.headword) || (item && item.ans) || '';
+}
+
+// ---------- Persistent Stats, Ear-Blind Deck & Diagnostic History ----------
+function loadStats() {
+  try { return JSON.parse(localStorage.getItem(STATS_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+
+function saveWordResult(wid, ok) {
+  if (!wid) return;
+  const stats = loadStats();
+  const prev = stats[wid] || { right: 0, wrong: 0, lastTs: 0 };
+  stats[wid] = { right: (prev.right || 0) + (ok ? 1 : 0), wrong: (prev.wrong || 0) + (ok ? 0 : 1), lastOk: !!ok, lastTs: Date.now() };
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) {}
+}
+
+function loadEarBlind() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(EARBLIND_KEY) || '{}');
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch (e) { return {}; }
+}
+function saveEarBlind(map) { try { localStorage.setItem(EARBLIND_KEY, JSON.stringify(map || {})); } catch (e) {} }
+function isEarBlind(wid) { return !!loadEarBlind()[wid]; }
+function getEarBlindWids() {
+  return Object.entries(loadEarBlind())
+    .sort((a, b) => (b[1].misses - a[1].misses) || (b[1].lastSeen - a[1].lastSeen))
+    .map(([wid]) => wid);
+}
+function markEarBlindMiss(wid) {
+  if (!wid) return;
+  const map = loadEarBlind();
+  const prev = map[wid] || { misses: 0, hits: 0, addedAt: Date.now(), lastSeen: 0 };
+  map[wid] = { misses: prev.misses + 1, hits: 0, addedAt: prev.addedAt, lastSeen: Date.now() };
+  saveEarBlind(map);
+}
+function markEarBlindHit(wid) {
+  if (!wid) return false;
+  const map = loadEarBlind();
+  if (!map[wid]) return false;
+  const hits = (map[wid].hits || 0) + 1;
+  if (hits >= 2) { delete map[wid]; saveEarBlind(map); return true; }
+  map[wid].hits = hits; map[wid].lastSeen = Date.now();
+  saveEarBlind(map); return false;
+}
+function toggleEarBlindManual(wid) {
+  if (!wid) return false;
+  const map = loadEarBlind();
+  if (map[wid]) { delete map[wid]; saveEarBlind(map); return false; }
+  map[wid] = { misses: 1, hits: 0, addedAt: Date.now(), lastSeen: Date.now() };
+  saveEarBlind(map); return true;
+}
+
+function loadDiagHistory() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+function saveDiagRun(entry) {
+  const hist = loadDiagHistory();
+  hist.unshift(entry);
+  try { localStorage.setItem(DIAG_KEY, JSON.stringify(hist.slice(0, 10))); } catch (e) {}
+}
+
+// ---------- Text & Answer Helpers ----------
+function makeAnsRx(ans) {
+  const target = String(ans || '').trim();
+  if (!target) return null;
+  const prefix = /^[a-zA-Z0-9]/.test(target) ? '\\b' : '';
+  const suffix = /[a-zA-Z0-9]$/.test(target) ? '\\b' : '';
+  return new RegExp(`${prefix}${reEsc(target)}${suffix}`, 'i');
+}
+
+function normalizeAns(str) {
+  return String(str || '').trim().replace(/\s+/g, ' ').replace(/^[\s.,!?;:'"()\-]+|[\s.,!?;:'"()\-]+$/g, '').toLowerCase();
+}
+
+function checkAns(item, raw) {
+  const userNorm = normalizeAns(raw);
+  if (!userNorm) return false;
+  if (userNorm === normalizeAns(item && item.ans)) return true;
+  if (item && Array.isArray(item.accept)) return item.accept.some((a) => userNorm === normalizeAns(a));
+  return false;
+}
+
+function formatNoteHtml(rawNote, item) {
+  const hint = lstState.spellHint && item ? makeBlankHint(item.ans) : '______';
+  return String(rawNote || '').split('______').map((p) => esc(p)).join(`<span class="c6-blank-slot">${esc(hint)}</span>`);
+}
+
+function makeBlankHint(ans) {
+  const t = String(ans || '').trim();
+  if (!t) return '______';
+  if (t.includes(' ')) {
+    return t.split(/\s+/).map((p) => (p.length <= 2 ? p : `${p[0]}${' _'.repeat(p.length - 1)}`)).join('  ');
+  }
+  return t.length <= 1 ? '_' : `${t[0]}${' _'.repeat(t.length - 1)}`;
+}
+
+function blankScript(rawScript, ans, withHint = true) {
   const text = String(rawScript || '');
   const rx = makeAnsRx(ans);
   if (!rx) return esc(text);
   const m = rx.exec(text);
   if (!m) return esc(text);
-  return `${esc(text.slice(0, m.index))}<span class="ctx-blank">______</span>${esc(text.slice(m.index + m[0].length))}`;
+  const hint = withHint && lstState.spellHint ? makeBlankHint(m[0]) : '________';
+  return `${esc(text.slice(0, m.index))}<span class="c6-blank-slot" title="${m[0].length} 字符">${esc(hint)}</span>${esc(text.slice(m.index + m[0].length))}`;
 }
 
 function highlightScript(rawScript, ans) {
@@ -9953,9 +10699,29 @@ function highlightScript(rawScript, ans) {
   if (!rx) return esc(text);
   const m = rx.exec(text);
   if (!m) return esc(text);
-  return `${esc(text.slice(0, m.index))}<mark class="ctx-hit">${esc(m[0])}</mark>${esc(text.slice(m.index + m[0].length))}`;
+  return `${esc(text.slice(0, m.index))}<mark class="c6-kw">${esc(m[0])}</mark>${esc(text.slice(m.index + m[0].length))}`;
 }
 
+function extractBridgeChunk(rawScript, ans) {
+  const script = String(rawScript || '').trim();
+  const tokens = script.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 3) return script;
+  const target = String(ans || '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z'-]/g, '');
+  let ti = tokens.findIndex((t) => t.toLowerCase().replace(/[^a-z'-]/g, '') === target);
+  if (ti < 0 && target.length >= 3) {
+    ti = tokens.findIndex((t) => t.toLowerCase().replace(/[^a-z'-]/g, '').startsWith(target.slice(0, target.length - 1)));
+  }
+  if (ti < 0) return tokens.slice(0, Math.min(3, tokens.length)).join(' ');
+  const clean = (w) => w.toLowerCase().replace(/[^a-z'-]/g, '');
+  let l = ti; let r = ti;
+  if (l > 0 && (CHUNK_FUNC_WORDS.has(clean(tokens[l - 1])) || r - l < 1)) l--;
+  if (r < tokens.length - 1 && (r - l < 2 || CHUNK_FUNC_WORDS.has(clean(tokens[r + 1])))) r++;
+  while (r - l + 1 > 4) { if (l < ti) l++; else r--; }
+  if (r - l + 1 < 2) { if (r < tokens.length - 1) r++; else if (l > 0) l--; }
+  return tokens.slice(l, r + 1).join(' ').replace(/[.,!?;:"'—-]+$/g, '');
+}
+
+// ---------- Data Pools & Distractors ----------
 function getChapterUnits(chapterId) {
   const data = getData();
   if (!data) return [];
@@ -9964,43 +10730,309 @@ function getChapterUnits(chapterId) {
   return ch.unitIds.map((uid) => data.units[uid]).filter(Boolean);
 }
 
+function getAllItemsMap() {
+  const data = getData();
+  const map = new Map();
+  if (!data || !data.units) return map;
+  Object.values(data.units).forEach((u) => {
+    (u.items || []).forEach((it) => map.set(it.wid, { unitId: u.id, unitName: u.shortName || u.name, item: it }));
+  });
+  return map;
+}
+
 function getPoolItems(chapterId, unitId) {
   const units = getChapterUnits(chapterId);
   if (!units.length) return [];
   if (unitId === '__all__') {
     const out = [];
-    units.forEach((u) => {
-      (u.items || []).forEach((item) => out.push({ unitId: u.id, unitName: u.shortName || u.name, item }));
-    });
+    units.forEach((u) => (u.items || []).forEach((item) => out.push({ unitId: u.id, unitName: u.shortName || u.name, item })));
     return out;
   }
   const u = units.find((x) => x.id === unitId) || units[0];
   return (u.items || []).map((item) => ({ unitId: u.id, unitName: u.shortName || u.name, item }));
 }
 
-function buildDeck(forceReshuffle = false) {
-  const key = `${lstState.chapterId}|${lstState.unitId}|${lstState.orderMode}|${lstState.scope}`;
-  if (!forceReshuffle && lstState.deckKey === key && lstState.deck.length) {
-    return lstState.deck;
+function getGlobalFallbackPool() {
+  const data = getData();
+  const out = [];
+  if (data && data.units) Object.values(data.units).forEach((u) => (u.items || []).forEach((it) => out.push(it)));
+  return out;
+}
+
+function pickZhDistractors(targetWid, targetZh, localItems) {
+  const seen = new Set([String(targetZh || '').trim()]);
+  const out = [];
+  const scan = (arr) => {
+    for (let attempt = 0; attempt < Math.min(arr.length * 2, 120) && out.length < 3; attempt++) {
+      const it = arr[Math.floor(Math.random() * arr.length)];
+      if (!it || it.wid === targetWid) continue;
+      const zh = getWordZh(it.wid);
+      if (zh && !seen.has(zh)) { seen.add(zh); out.push(zh); }
+    }
+  };
+  if (localItems && localItems.length >= 6) scan(localItems);
+  if (out.length < 3) scan(getPoolItems(lstState.chapterId, '__all__').map((x) => x.item));
+  if (out.length < 3) scan(getGlobalFallbackPool());
+  return out.slice(0, 3);
+}
+
+function pickEnDistractors(targetItem, localPool) {
+  const targetLow = normalizeAns(targetItem.ans);
+  const seen = new Set([targetLow]);
+  const out = [];
+  const scan = (arr) => {
+    for (let attempt = 0; attempt < Math.min(arr.length * 2, 120) && out.length < 3; attempt++) {
+      const entry = arr[Math.floor(Math.random() * arr.length)];
+      const it = entry && (entry.item || entry);
+      if (!it || it.wid === targetItem.wid || !it.ans) continue;
+      const key = normalizeAns(it.ans);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ text: it.ans, zh: getWordZh(it.wid), ok: false });
+    }
+  };
+  if (localPool && localPool.length >= 6) scan(localPool);
+  if (out.length < 3) scan(getPoolItems(lstState.chapterId, '__all__'));
+  if (out.length < 3) scan(getGlobalFallbackPool());
+  return out.slice(0, 3);
+}
+
+function getS1Choices(idx, entry) {
+  if (!lstState.s1OptionsMap[idx]) {
+    const it = entry.item;
+    const dist = pickEnDistractors(it, lstState.deck);
+    lstState.s1OptionsMap[idx] = shuffleArray([{ text: it.ans, zh: getWordZh(it.wid), ok: true }, ...dist]);
   }
+  return lstState.s1OptionsMap[idx];
+}
+
+// ---------- Audio Playback (Native Prosody + Bridge + Loop) ----------
+function stopListeningPlayer() {
+  lstState.playSeq++;
+  if (lstState.playTimer) { clearTimeout(lstState.playTimer); lstState.playTimer = null; }
+  stopSpeech();
+}
+
+function setBridgeBadge(text) {
+  const el = document.getElementById('lstBridgeNow');
+  if (el) el.textContent = text || '';
+}
+
+function scheduleNext(seq, ms, fn) {
+  lstState.playTimer = setTimeout(() => {
+    lstState.playTimer = null;
+    if (seq !== lstState.playSeq) return;
+    fn();
+  }, ms);
+}
+
+function playSingleLine(text, accent, rateVal, wid, allowLoop = false) {
+  if (!text) return;
+  stopListeningPlayer();
+  setBridgeBadge('');
+  const seq = lstState.playSeq;
+  speak(text, { accent, rate: rateVal, wid }).then(() => {
+    if (seq !== lstState.playSeq) return;
+    if (allowLoop && lstState.loopOne) scheduleNext(seq, 1200, () => playSingleLine(text, accent, rateVal, wid, true));
+  });
+}
+
+function playBridgeSequence(item, accent, rateVal) {
+  if (!item || !item.script) return;
+  stopListeningPlayer();
+  const seq = lstState.playSeq;
+  const word = item.ans || getWordHeadword(item);
+  const chunk = extractBridgeChunk(item.script, word);
+  setBridgeBadge(`桥接播报 ① 单词：${word}`);
+  speak(word, { accent, rate: rateVal, wid: item.wid }).then(() => {
+    if (seq !== lstState.playSeq) return;
+    scheduleNext(seq, 450, () => {
+      setBridgeBadge(`桥接播报 ② 语块：${chunk}`);
+      speak(chunk, { accent, rate: rateVal }).then(() => {
+        if (seq !== lstState.playSeq) return;
+        scheduleNext(seq, 550, () => {
+          setBridgeBadge('桥接播报 ③ 完整句子');
+          speak(item.script, { accent, rate: rateVal, wid: item.wid }).then(() => {
+            if (seq === lstState.playSeq) setBridgeBadge('');
+          });
+        });
+      });
+    });
+  });
+}
+
+function playCurrent(rateOverride = null) {
+  if (lstState.stage === 's0') {
+    const it = lstState.sbPhase === 'learn' ? lstState.sbItems[lstState.sbLearnIdx] : lstState.sbQueue[0];
+    if (it) playSingleLine(getWordHeadword(it), resolveAccent(0), rateOverride != null ? rateOverride : lstState.rate, it.wid, false);
+    return;
+  }
+  if (lstState.stage === 'diag') {
+    const q = lstState.diagItems[lstState.diagIdx];
+    if (!q) return;
+    const r = rateOverride != null ? rateOverride : lstState.diagRate;
+    const txt = q.part === 'A' ? getWordHeadword(q.item) : q.item.script;
+    playSingleLine(txt, resolveAccent(lstState.diagIdx), r, q.item.wid, false);
+    return;
+  }
+  const entry = lstState.deck[lstState.idx];
+  if (entry && entry.item) {
+    playSingleLine(entry.item.script, resolveAccent(lstState.idx), rateOverride != null ? rateOverride : lstState.rate, entry.item.wid, true);
+  }
+}
+
+// ---------- Stage 0: 10-Word Auditory Snowball ----------
+function initSnowball(forceGroup = null) {
+  if (forceGroup !== null) lstState.sbGroup = forceGroup;
+  let items = [];
+  if (lstState.sbGroup === 'earblind') {
+    const allMap = getAllItemsMap();
+    items = getEarBlindWids().map((wid) => allMap.get(wid)?.item).filter(Boolean).slice(0, 10);
+  } else {
+    const pool = getPoolItems(lstState.chapterId, lstState.unitId).map((x) => x.item);
+    if (lstState.sbGroup === 'random' || lstState.unitId === '__all__') {
+      items = shuffleArray(pool).slice(0, 10);
+    } else {
+      const maxG = Math.max(0, Math.ceil(pool.length / 10) - 1);
+      const g = Math.max(0, Math.min(maxG, Number(lstState.sbGroup) || 0));
+      lstState.sbGroup = g;
+      items = pool.slice(g * 10, g * 10 + 10);
+    }
+  }
+  lstState.sbKey = `${lstState.chapterId}|${lstState.unitId}|${lstState.sbGroup}`;
+  lstState.sbItems = items;
+  lstState.sbLearnIdx = 0;
+  lstState.sbPhase = 'learn';
+  lstState.sbQueue = [];
+  lstState.sbCleared = {};
+  lstState.sbMissed = {};
+  lstState.sbRecycled = 0;
+  lstState.sbCurOpts = null;
+  lstState.sbFeedback = null;
+}
+
+function buildSnowballOpts() {
+  const head = lstState.sbQueue[0];
+  if (!head) { lstState.sbCurOpts = null; return; }
+  const zh = getWordZh(head.wid) || '常见词';
+  const dist = pickZhDistractors(head.wid, zh, lstState.sbItems);
+  lstState.sbCurOpts = shuffleArray([{ text: zh, ok: true }, ...dist.map((t) => ({ text: t, ok: false }))]);
+}
+
+function startSnowballQuiz() {
+  lstState.sbPhase = 'quiz';
+  lstState.sbQueue = shuffleArray(lstState.sbItems.slice());
+  lstState.sbCleared = {};
+  lstState.sbMissed = {};
+  lstState.sbRecycled = 0;
+  lstState.sbFeedback = null;
+  buildSnowballOpts();
+}
+
+function answerSnowball(oi, skipped = false) {
+  if (lstState.sbFeedback || !lstState.sbQueue.length) return;
+  const item = lstState.sbQueue[0];
+  const opts = lstState.sbCurOpts || [];
+  const ok = !skipped && !!(opts[oi] && opts[oi].ok);
+  let graduated = false;
+  if (ok) { graduated = markEarBlindHit(item.wid); saveWordResult(item.wid, true); }
+  else { markEarBlindMiss(item.wid); saveWordResult(item.wid, false); lstState.sbMissed[item.wid] = true; }
+  lstState.sbFeedback = { picked: oi, ok, item, graduated, skipped };
+  if (!ok) playSingleLine(getWordHeadword(item), resolveAccent(0), lstState.rate, item.wid, false);
+}
+
+function advanceSnowballFeedback() {
+  const fb = lstState.sbFeedback;
+  if (!fb) return;
+  const item = lstState.sbQueue.shift();
+  if (fb.ok) lstState.sbCleared[item.wid] = true;
+  else {
+    lstState.sbQueue.splice(Math.min(lstState.sbQueue.length, Math.max(1, 2)), 0, item);
+    lstState.sbRecycled++;
+  }
+  lstState.sbFeedback = null;
+  if (!lstState.sbQueue.length) { lstState.sbPhase = 'done'; lstState.sbCurOpts = null; }
+  else {
+    buildSnowballOpts();
+    if (lstState.autoPlay) playSingleLine(getWordHeadword(lstState.sbQueue[0]), resolveAccent(0), lstState.rate, lstState.sbQueue[0].wid, false);
+  }
+}
+
+// ---------- 5-Min Diagnostic Helpers ----------
+function startDiagnostic() {
+  const chPool = getPoolItems(lstState.chapterId, '__all__').map((x) => x.item);
+  const pool = shuffleArray(chPool.length >= 15 ? chPool : getGlobalFallbackPool());
+  const pick = pool.slice(0, 15);
+  const partA = pick.slice(0, 5).map((item) => {
+    const zh = getWordZh(item.wid) || '常见词';
+    const dist = pickZhDistractors(item.wid, zh, pool);
+    return { part: 'A', item, opts: shuffleArray([{ text: zh, ok: true }, ...dist.map((t) => ({ text: t, ok: false }))]) };
+  });
+  const partB = pick.slice(5, 10).map((item) => {
+    const dist = pickEnDistractors(item, pool);
+    return { part: 'B', item, opts: shuffleArray([{ text: item.ans, ok: true }, ...dist]) };
+  });
+  const partC = pick.slice(10, 15).map((item) => ({ part: 'C', item }));
+  lstState.diagItems = [...partA, ...partB, ...partC];
+  lstState.diagIdx = 0;
+  lstState.diagAnswers = [];
+  lstState.diagStatus = 'running';
+}
+
+function submitDiagChoice(oi, skipped = false) {
+  const q = lstState.diagItems[lstState.diagIdx];
+  if (!q) return;
+  const ok = !skipped && !!(q.opts[oi] && q.opts[oi].ok);
+  if (!ok) markEarBlindMiss(q.item.wid);
+  lstState.diagAnswers.push({ part: q.part, ok, wid: q.item.wid });
+  finishDiagStep();
+}
+
+function submitDiagSpell(skipped = false) {
+  const q = lstState.diagItems[lstState.diagIdx];
+  if (!q) return;
+  const inp = document.getElementById('lstDiagSpellIn');
+  const raw = skipped ? '' : (inp ? inp.value : '');
+  const ok = !skipped && checkAns(q.item, raw);
+  if (!ok) markEarBlindMiss(q.item.wid);
+  lstState.diagAnswers.push({ part: 'C', ok, wid: q.item.wid });
+  finishDiagStep();
+}
+
+function finishDiagStep() {
+  stopListeningPlayer();
+  if (lstState.diagIdx < lstState.diagItems.length - 1) lstState.diagIdx++;
+  else {
+    const scoreA = lstState.diagAnswers.filter((a) => a.part === 'A' && a.ok).length;
+    const scoreB = lstState.diagAnswers.filter((a) => a.part === 'B' && a.ok).length;
+    const scoreC = lstState.diagAnswers.filter((a) => a.part === 'C' && a.ok).length;
+    saveDiagRun({ ts: Date.now(), rate: lstState.diagRate, scoreA, scoreB, scoreC, total: scoreA + scoreB + scoreC });
+    lstState.diagStatus = 'report';
+  }
+}
+
+// ---------- Standard Deck Builder ----------
+function buildDeck(forceReshuffle = false) {
+  const key = `${lstState.chapterId}|${lstState.unitId}|${lstState.stage}|${lstState.orderMode}|${lstState.scope}`;
+  if (!forceReshuffle && lstState.deckKey === key && lstState.deck.length) return lstState.deck;
 
   let pool = getPoolItems(lstState.chapterId, lstState.unitId);
   const stats = loadStats();
-
-  if (lstState.scope === 'weak') {
+  if (lstState.scope === 'earblind') {
+    const ebSet = new Set(getEarBlindWids());
+    const allMap = getAllItemsMap();
+    pool = [...ebSet].map((wid) => allMap.get(wid)).filter(Boolean);
+  } else if (lstState.scope === 'weak') {
     pool = pool.filter(({ item }) => {
       const s = stats[item.wid];
       return isWangluGreen(item.wid) || (s && s.wrong > 0 && s.lastOk === false);
     });
   }
-
   if (lstState.orderMode === 'shuffle' || lstState.scope === '20' || lstState.scope === '30' || lstState.scope === '50') {
     pool = shuffleArray(pool);
   }
-
   if (lstState.scope === '20' || lstState.scope === '30' || lstState.scope === '50') {
-    const n = Number(lstState.scope);
-    pool = pool.slice(0, n);
+    pool = pool.slice(0, Number(lstState.scope));
   }
 
   lstState.deck = pool;
@@ -10009,71 +11041,567 @@ function buildDeck(forceReshuffle = false) {
   lstState.inputVal = '';
   lstState.checked = false;
   lstState.isRight = false;
+  lstState.peekTranscript = false;
+  lstState.stepPhase = 1;
   lstState.results = {};
-  lstState.cacheHit = -1;
+  lstState.s1OptionsMap = {};
   return pool;
-}
-function stopListeningPlayer() {
-  stopSpeech();
-}
-
-function playCurrentItem(entry, idx) {
-  if (!entry || !entry.item) return Promise.resolve(false);
-  return speak(entry.item.script, {
-    accent: resolveAccent(idx),
-    rate: lstState.rate,
-    wid: entry.item.wid
-  });
 }
 
 function refreshCacheStatusAsync() {
   const el = document.getElementById('lstCacheStat');
   if (!el) return;
   const scripts = lstState.deck.map((e) => e.item.script);
-  if (!scripts.length) {
-    el.textContent = '当前筛选无音频';
-    el.className = 'tag';
-    return;
-  }
+  if (!scripts.length) { el.textContent = '当前筛选无音频'; el.className = 'tag'; return; }
   const expectedKey = lstState.deckKey;
   const accent = lstState.accent === 'uk' ? 'en-GB' : 'en-US';
-  countCachedNeuralTexts(scripts, { accent }).then((res) => {
+  countCachedNeuralTexts(scripts, { accent, rate: lstState.rate }).then((res) => {
     if (lstState.deckKey !== expectedKey) return;
     const node = document.getElementById('lstCacheStat');
     if (!node) return;
-    lstState.cacheHit = res.cached;
-    lstState.cacheAll = res.total;
-    if (res.cached >= res.total && res.total > 0) {
-      node.textContent = `已全部离线缓存 ${res.cached}/${res.total} 句`;
-      node.className = 'tag tag-green';
-    } else if (res.cached > 0) {
-      node.textContent = `已缓存 ${res.cached}/${res.total} 句`;
-      node.className = 'tag tag-blue';
-    } else {
-      node.textContent = `尚未离线缓存 (0/${res.total} 句)`;
-      node.className = 'tag';
-    }
+    if (res.cached >= res.total && res.total > 0) { node.textContent = `已全部离线缓存 ${res.cached}/${res.total} 句`; node.className = 'tag tag-green'; }
+    else if (res.cached > 0) { node.textContent = `已缓存 ${res.cached}/${res.total} 句`; node.className = 'tag tag-blue'; }
+    else { node.textContent = `尚未离线缓存 (0/${res.total} 句)`; node.className = 'tag'; }
   }).catch(() => {});
 }
+
+// ---------- Shared UI Blocks ----------
+function renderStepsGuide(answered) {
+  const p = answered ? Math.max(2, lstState.stepPhase) : lstState.stepPhase;
+  const cls = (n) => (p === n ? 'active' : (p > n ? 'done' : ''));
+  return `
+    <div class="c6-steps-bar" aria-label="三遍精听步骤">
+      <span class="c6-step ${cls(1)}">① ${lstState.rate}x 先听一遍</span>
+      <span class="c6-step-arr">→</span>
+      <span class="c6-step ${cls(2)}">② 看原文跟听</span>
+      <span class="c6-step-arr">→</span>
+      <span class="c6-step ${cls(3)}">③ 关字幕复听</span>
+    </div>
+  `;
+}
+
+function renderIntensiveHero() {
+  return `
+    <div class="ctx-audio-hero">
+      <button class="btn btn-primary ctx-play-hero" type="button" id="lstPlayBtn" data-action="lst-play">
+        ${uiIcon('volume', 16)} 播放${accentLabel()}原句 (R)
+      </button>
+      <button class="btn btn-sm btn-soft" type="button" data-action="lst-play-bridge" title="词→语块→原句三级桥接播放 (快捷键 B)">
+        ${uiIcon('layers', 13)} 词→块→句 (B)
+      </button>
+      <button class="btn btn-sm" type="button" data-action="lst-play-slow" title="0.7x 极慢重听 (快捷键 S)">
+        0.7x 慢听 (S)
+      </button>
+      <button class="btn btn-sm ${lstState.peekTranscript ? 'btn-primary' : ''}" type="button" data-action="lst-toggle-peek" title="看原文跟听 / 关字幕复听 (快捷键 H)">
+        ${uiIcon(lstState.peekTranscript ? 'eye-off' : 'eye', 14)} ${lstState.peekTranscript ? '关字幕复听' : '看原文跟听'}
+      </button>
+      <button class="btn btn-sm ${lstState.loopOne ? 'btn-primary' : ''}" type="button" data-action="lst-toggle-loop">
+        ${uiIcon('repeat', 13)} ${lstState.loopOne ? '循环中' : '单句循环'}
+      </button>
+    </div>
+    <div id="lstBridgeNow" class="c6-bridge-badge" aria-live="polite"></div>
+  `;
+}
+
+function renderPeekBox(item) {
+  if (!lstState.peekTranscript) return '';
+  const chunk = extractBridgeChunk(item.script, item.ans);
+  return `
+    <div class="c6-peek-box">
+      <div class="ctx-script-head">
+        <span class="muted small" style="font-weight:700">原文对照（跟着声音默读，听熟后点「关字幕复听」）</span>
+        <button class="btn btn-xs" type="button" data-action="lst-toggle-peek">关字幕</button>
+      </div>
+      <div class="ctx-script-en">${highlightScript(item.script, item.ans)}</div>
+      <div class="ctx-script-zh">${esc(item.zh)}</div>
+      <div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>
+    </div>
+  `;
+}
+
+function renderWordActions(wid) {
+  const green = isWangluGreen(wid);
+  const inEb = isEarBlind(wid);
+  return `
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn btn-sm ${inEb ? 'btn-primary' : 'btn-soft'}" type="button" data-action="lst-toggle-earblind" data-wid="${esc(wid)}">
+        ${uiIcon('headphones', 13)} ${inEb ? '已在听觉盲区本' : '耳朵不熟 (加入盲区)'}
+      </button>
+      <button class="btn btn-sm ${green ? 'btn-success' : ''}" type="button" data-action="lst-green" data-wid="${esc(wid)}">
+        <span class="green-dot" aria-hidden="true"></span> ${green ? '已标绿强化' : '标绿强化 (G)'}
+      </button>
+      <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(wid)}">${uiIcon('book', 13)} 词汇详情</button>
+    </div>
+  `;
+}
+
+// ---------- Stage 0 View: 10-Word Snowball ----------
+function renderSnowballView() {
+  const ebCount = getEarBlindWids().length;
+  const expectedKey = `${lstState.chapterId}|${lstState.unitId}|${lstState.sbGroup}`;
+  if (lstState.sbKey !== expectedKey || (!lstState.sbItems.length && lstState.sbGroup !== 'earblind')) initSnowball(lstState.sbGroup);
+  const poolLen = getPoolItems(lstState.chapterId, lstState.unitId).length;
+  const totalGroups = Math.max(1, Math.ceil(poolLen / 10));
+  const curG = typeof lstState.sbGroup === 'number' ? lstState.sbGroup : 0;
+
+  const groupBar = `
+    <div class="c6-sb-groups" style="align-items:center">
+      ${lstState.unitId !== '__all__' ? `
+        <button class="btn btn-xs" type="button" data-action="lst-sb-group" data-group="${Math.max(0, curG - 1)}" ${curG <= 0 && typeof lstState.sbGroup === 'number' ? 'disabled' : ''}>← 上10词</button>
+        <span class="tag tag-blue">第 ${curG + 1}/${totalGroups} 组（${curG * 10 + 1}–${Math.min(poolLen, curG * 10 + 10)}）</span>
+        <button class="btn btn-xs" type="button" data-action="lst-sb-group" data-group="${Math.min(totalGroups - 1, curG + 1)}" ${curG >= totalGroups - 1 && typeof lstState.sbGroup === 'number' ? 'disabled' : ''}>下10词 →</button>
+      ` : ''}
+      <button class="chip chip-sm ${lstState.sbGroup === 'random' ? 'chip-active' : ''}" type="button" data-action="lst-sb-group" data-group="random">随机10词</button>
+      <button class="chip chip-sm ${lstState.sbGroup === 'earblind' ? 'chip-active' : ''}" type="button" data-action="lst-sb-group" data-group="earblind">${uiIcon('headphones', 12)} 听觉盲区专练 (${ebCount})</button>
+    </div>
+  `;
+
+  if (!lstState.sbItems.length) {
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="empty-state" style="padding:32px 16px">
+          <div style="font-size:15.5px;font-weight:720;color:var(--text)">${lstState.sbGroup === 'earblind' ? '听觉盲区本目前是空的' : '该组暂无单词'}</div>
+          <div class="muted small">平时在滚雪球、选词、填空、诊断中听错或点「耳朵不熟」的词都会收进来。</div>
+          <button class="btn btn-sm btn-primary" type="button" data-action="lst-sb-group" data-group="0" style="margin-top:8px">开始第 1 组 10 词</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (lstState.sbPhase === 'learn') {
+    const it = lstState.sbItems[lstState.sbLearnIdx] || lstState.sbItems[0];
+    const w = getWord(it.wid);
+    const zh = getWordZh(it.wid);
+    const inEb = isEarBlind(it.wid);
+    const pct = Math.round(((lstState.sbLearnIdx + 1) / lstState.sbItems.length) * 100);
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="ctx-paper-top">
+          <span class="tag tag-blue">Step 1/2 熟音跟读 · ${lstState.sbLearnIdx + 1} / ${lstState.sbItems.length}</span>
+          <button class="btn btn-xs btn-soft" type="button" data-action="lst-sb-start-quiz">跳过跟读，直接盲听闯关 →</button>
+        </div>
+        <div class="progress" style="margin:8px 0 12px"><div class="progress-bar" style="width:${pct}%"></div></div>
+        <div class="c6-sb-hero">
+          <div class="c6-sb-word">${esc(getWordHeadword(it))}</div>
+          ${w && w.phonetic ? `<div class="c6-sb-ipa">${esc(w.phonetic)}</div>` : ''}
+          <div class="c6-sb-mean">${esc(zh || it.ans)}</div>
+          <div class="c6-sb-guide">听${accentLabel()}标准音，盯着重音<strong>大声跟读 2 遍</strong>，让耳朵先记住声音</div>
+        </div>
+        <div class="ctx-audio-hero" style="justify-content:center">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="lst-play">${uiIcon('volume', 16)} 听单词 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="lst-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm btn-soft" type="button" data-action="lst-play-bridge">${uiIcon('layers', 13)} 词→块→句 (B)</button>
+          <button class="btn btn-sm ${inEb ? 'btn-primary' : ''}" type="button" data-action="lst-toggle-earblind" data-wid="${esc(it.wid)}">${inEb ? '已在听觉盲区' : '耳朵不熟'}</button>
+        </div>
+        <div id="lstBridgeNow" class="c6-bridge-badge" aria-live="polite"></div>
+        <div class="btn-row" style="margin-top:14px;justify-content:space-between">
+          <button class="btn btn-sm" type="button" data-action="lst-sb-learn-prev" ${lstState.sbLearnIdx <= 0 ? 'disabled' : ''}>← 上一词</button>
+          <button class="btn btn-primary" type="button" data-action="lst-sb-learn-next">
+            ${lstState.sbLearnIdx < lstState.sbItems.length - 1 ? '跟读熟了，下一个 →' : '开始 10 词盲听闯关 →'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (lstState.sbPhase === 'quiz') {
+    const it = lstState.sbQueue[0];
+    const w = getWord(it.wid);
+    const clearedCnt = Object.keys(lstState.sbCleared).length;
+    const total = lstState.sbItems.length;
+    const opts = lstState.sbCurOpts || [];
+    const fb = lstState.sbFeedback;
+    const pct = Math.round((clearedCnt / Math.max(1, total)) * 100);
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="ctx-paper-top">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="tag tag-green">Step 2/2 盲听通关</span>
+            <span class="tag tag-blue">已攻克 ${clearedCnt} / ${total}</span>
+            <span class="tag">待测 ${lstState.sbQueue.length} 词</span>
+          </div>
+          <button class="btn btn-xs" type="button" data-action="lst-sb-back-learn">回 Step 1 重读</button>
+        </div>
+        <div class="progress" style="margin:8px 0 12px"><div class="progress-bar" style="width:${pct}%"></div></div>
+        <div class="ctx-audio-hero">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="lst-play">${uiIcon('volume', 16)} 盲听单词 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="lst-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm btn-soft" type="button" data-action="lst-sb-hint-sentence">听语境句提示</button>
+          ${!fb ? `<button class="btn btn-sm" type="button" data-action="lst-sb-skip">没听出，看词重听</button>` : ''}
+        </div>
+        <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
+          ${opts.map((opt, oi) => {
+            let cls = 'c6-opt';
+            if (fb) {
+              if (opt.ok) cls += ' ok';
+              else if (oi === fb.picked && !fb.ok) cls += ' bad';
+              else cls += ' dim';
+            }
+            return `<button class="${cls}" type="button" data-action="lst-sb-pick" data-oi="${oi}" ${fb ? 'disabled' : ''}><span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span></button>`;
+          }).join('')}
+        </div>
+        ${fb ? `
+          <div class="ctx-verdict ${fb.ok ? 'ok' : 'bad'}">
+            ${fb.ok
+              ? `${uiIcon('check', 16)} 盲听秒对！<strong>${esc(getWordHeadword(fb.item))}</strong>${w && w.phonetic ? ` <span class="muted small">${esc(w.phonetic)}</span>` : ''} = ${esc(getWordZh(fb.item.wid))}${fb.graduated ? ' · <span class="tag tag-green">已从听觉盲区毕业</span>' : ''}`
+              : `${uiIcon('x', 16)} 没听出：<strong>${esc(getWordHeadword(fb.item))}</strong>${w && w.phonetic ? ` <span class="muted small">${esc(w.phonetic)}</span>` : ''} = ${esc(getWordZh(fb.item.wid))} · 已放回队列稍后复测，并记入「听觉盲区本」`}
+          </div>
+          <div class="c6-transcript-card">
+            <div class="ctx-script-en">${highlightScript(fb.item.script, fb.item.ans)}</div>
+            <div class="ctx-script-zh">${esc(fb.item.zh)}</div>
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <button class="btn btn-primary" type="button" data-action="lst-sb-fb-next">继续下一词 →</button>
+            <button class="btn btn-sm" type="button" data-action="lst-play-bridge">${uiIcon('layers', 13)} 词→块→句巩固</button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  const missedWids = Object.keys(lstState.sbMissed);
+  const firstTryOk = lstState.sbItems.length - missedWids.length;
+  return `
+    <div class="ctx-paper">
+      ${groupBar}
+      <div class="c6-sb-hero">
+        <div style="font-size:22px;font-weight:800;color:var(--green-text)">${uiIcon('award', 22)} 本组 ${lstState.sbItems.length} 词听觉通关！</div>
+        <div class="muted" style="margin-top:8px">一次听对 <b>${firstTryOk} / ${lstState.sbItems.length}</b> · 滚雪球复测 <b>${lstState.sbRecycled}</b> 次</div>
+      </div>
+      <div class="btn-row" style="justify-content:center">
+        ${typeof lstState.sbGroup === 'number' && curG < totalGroups - 1 ? `<button class="btn btn-primary" type="button" data-action="lst-sb-group" data-group="${curG + 1}">进入下 10 词 →</button>` : ''}
+        <button class="btn btn-soft" type="button" data-action="lst-stage" data-stage="s1">去「① 听句选词」实战</button>
+        <button class="btn" type="button" data-action="lst-sb-start-quiz">再来一轮盲听</button>
+      </div>
+    </div>
+  `;
+}
+
+// ---------- Stage 1: Listen & Pick Word (Default) ----------
+function renderStage1Card(entry, idx, total) {
+  const item = entry.item;
+  const saved = lstState.results[idx];
+  const answered = !!saved;
+  const choices = getS1Choices(idx, entry);
+  const doneCount = Object.keys(lstState.results).length;
+  const rightCount = Object.values(lstState.results).filter((r) => r && r.ok).length;
+  const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
+  const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
+  const chunk = extractBridgeChunk(item.script, item.ans);
+
+  return `
+    <div class="ctx-paper">
+      <div class="ctx-paper-top">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="tag tag-blue">第 1 关 · ${idx + 1} / ${total}</span>
+          <span class="tag ${lstState.orderMode === 'shuffle' ? 'tag-green' : ''}">${lstState.orderMode === 'shuffle' ? '乱序' : '顺序'}</span>
+          <span class="tag tag-amber">${esc(item.scene || '考场语境')}</span>
+          ${lstState.unitId === '__all__' ? `<span class="tag">${esc(entry.unitName)}</span>` : ''}
+        </div>
+        <div class="ctx-mini-nav">
+          <button class="btn btn-xs" type="button" data-action="lst-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
+          <button class="btn btn-xs" type="button" data-action="lst-next" ${idx >= total - 1 ? 'disabled' : ''}>下一题 ${uiIcon('chevron-right', 13)}</button>
+        </div>
+      </div>
+
+      <div class="lst-sess-meta muted small">
+        本轮已答 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 先听音选出听到的空缺词（零拼写压力），听不懂随时点「词→块→句」或「看原文」'}
+      </div>
+      <div class="progress" style="margin:6px 0 10px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+      ${renderStepsGuide(answered)}
+      ${renderIntensiveHero()}
+      ${renderPeekBox(item)}
+
+      <div class="ctx-prompt-box">
+        <div class="ctx-prompt-label">${lstState.promptView === 'note' ? '考场笔记挖空' : '原句挖空（选出听到的单词）'}</div>
+        <div class="ctx-prompt-text">${lstState.promptView === 'note' ? formatNoteHtml(item.note, null) : blankScript(item.script, item.ans, false)}</div>
+        ${lstState.showZhHint && !answered ? `<div class="ctx-script-zh" style="margin-top:8px">中文提示：${esc(item.zh)}</div>` : ''}
+      </div>
+
+      <div class="c6-options c6-options-grid" role="group" aria-label="四个候选英文词">
+        ${choices.map((opt, oi) => {
+          let cls = 'c6-opt';
+          if (answered) {
+            if (opt.ok) cls += ' ok';
+            else if (oi === saved.picked && !saved.ok) cls += ' bad';
+            else cls += ' dim';
+          }
+          return `
+            <button class="${cls}" type="button" data-action="lst-pick-s1" data-oi="${oi}" ${answered ? 'disabled' : ''}>
+              <span><strong>${['A', 'B', 'C', 'D'][oi]}.</strong> ${esc(opt.text)}${answered && opt.zh ? ` <span class="muted small">(${esc(opt.zh)})</span>` : ''}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      ${answered ? `
+        <div class="ctx-verdict ${saved.ok ? 'ok' : 'bad'}">
+          ${saved.ok
+            ? `${uiIcon('check', 16)} 听词准确！<strong>${esc(item.ans)}</strong>${getWordZh(item.wid) ? `（${esc(getWordZh(item.wid))}）` : ''}`
+            : `${uiIcon('x', 16)} 正确答案：<strong>${esc(item.ans)}</strong>${getWordZh(item.wid) ? `（${esc(getWordZh(item.wid))}）` : ''} · 已记入听觉盲区本`}
+        </div>
+        <div class="c6-transcript-card">
+          <div class="ctx-script-head">
+            <span class="muted small" style="font-weight:700">听力原文</span>
+            <div class="btn-row tight">
+              <button class="btn btn-xs btn-soft" type="button" data-action="lst-play-bridge">${uiIcon('layers', 12)} 词→块→句</button>
+              <button class="btn btn-xs" type="button" data-action="lst-play-slow">0.7x 慢听</button>
+            </div>
+          </div>
+          <div class="ctx-script-en">${highlightScript(item.script, item.ans)}</div>
+          <div class="ctx-script-zh">${esc(item.zh)}</div>
+          <div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>
+        </div>
+        <div class="detail-block tip-callout">
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 同义替换 / 考场防坑解析</div>
+          <div class="ctx-para-text">${esc(item.para)}</div>
+        </div>
+        ${renderWordActions(item.wid)}
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn btn-primary" type="button" data-action="lst-next">${idx < total - 1 ? '下一题 →' : '再来一轮'}</button>
+        </div>
+      ` : ''}
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 播放 · <code>B</code> 词→块→句 · <code>S</code> 0.7x慢听 · <code>H</code> 看/关原文 · <code>1–4</code> 选答案</p>
+    </div>
+  `;
+}
+
+// ---------- Stage 2: Hint-Assisted Blank Spelling ----------
+function renderStage2Card(entry, idx, total) {
+  const item = entry.item;
+  const saved = lstState.results[idx];
+  const checked = lstState.checked || !!saved;
+  const isRight = saved ? saved.ok : lstState.isRight;
+  const inputVal = saved ? saved.input : lstState.inputVal;
+  const doneCount = Object.keys(lstState.results).length;
+  const rightCount = Object.values(lstState.results).filter((r) => r && r.ok).length;
+  const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
+  const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
+  const chunk = extractBridgeChunk(item.script, item.ans);
+
+  return `
+    <div class="ctx-paper">
+      <div class="ctx-paper-top">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="tag tag-blue">第 2 关 · ${idx + 1} / ${total}</span>
+          <span class="tag ${lstState.orderMode === 'shuffle' ? 'tag-green' : ''}">${lstState.orderMode === 'shuffle' ? '乱序' : '顺序'}</span>
+          <span class="tag tag-amber">${esc(item.scene || '考场语境')}</span>
+        </div>
+        <div class="ctx-mini-nav">
+          <button class="btn btn-xs" type="button" data-action="lst-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
+          <button class="btn btn-xs" type="button" data-action="lst-next" ${idx >= total - 1 ? 'disabled' : ''}>下一题 ${uiIcon('chevron-right', 13)}</button>
+        </div>
+      </div>
+
+      <div class="lst-sess-meta muted small">
+        本轮已答 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 已默认开启首字母与中文提示，熟悉后可取消勾选仿真考场'}
+      </div>
+      <div class="progress" style="margin:6px 0 10px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+      ${renderStepsGuide(checked)}
+      ${renderIntensiveHero()}
+      ${renderPeekBox(item)}
+
+      <div class="ctx-prompt-box">
+        <div class="ctx-prompt-label">${lstState.promptView === 'note' ? '考场笔记挖空（同义替换提示）' : '原句挖空（精听拼写）'}</div>
+        <div class="ctx-prompt-text">${lstState.promptView === 'note' ? formatNoteHtml(item.note, item) : blankScript(item.script, item.ans, true)}</div>
+        ${lstState.showZhHint && !checked ? `<div class="ctx-script-zh" style="margin-top:8px">中文提示：${esc(item.zh)}</div>` : ''}
+      </div>
+
+      <div class="ctx-input-row">
+        <input type="text" id="lstInput" class="input ctx-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+          placeholder="${lstState.spellHint ? `输入单词（首字母 ${esc((item.ans || '')[0] || '')}，共 ${String(item.ans || '').length} 字符）` : '输入空缺英文单词，按 Enter 核对…'}" value="${esc(inputVal)}" ${checked ? 'readonly' : ''}>
+        ${!checked ? `
+          <button class="btn btn-primary" type="button" data-action="lst-check">核对答案</button>
+          <button class="btn" type="button" data-action="lst-reveal">看答案</button>
+        ` : `
+          <button class="btn btn-primary" type="button" data-action="lst-next">${idx < total - 1 ? '下一题 →' : '再来一轮'}</button>
+        `}
+      </div>
+
+      ${checked ? `
+        <div class="ctx-verdict ${isRight ? 'ok' : 'bad'}">
+          ${isRight
+            ? `${uiIcon('check', 16)} 拼写完全正确：<strong>${esc(item.ans)}</strong>`
+            : `${uiIcon('x', 16)} 正确答案：<strong>${esc(item.ans)}</strong>${inputVal ? `<span class="muted small">（你的输入：${esc(inputVal)}）</span>` : '<span class="muted small">（已跳过）</span>'} · 已记入听觉盲区本`}
+        </div>
+        <div class="c6-transcript-card">
+          <div class="ctx-script-head">
+            <span class="muted small" style="font-weight:700">听力原文</span>
+            <div class="btn-row tight">
+              <button class="btn btn-xs btn-soft" type="button" data-action="lst-play-bridge">${uiIcon('layers', 12)} 词→块→句</button>
+              <button class="btn btn-xs" type="button" data-action="lst-play-slow">0.7x 慢听</button>
+            </div>
+          </div>
+          <div class="ctx-script-en">${highlightScript(item.script, item.ans)}</div>
+          <div class="ctx-script-zh">${esc(item.zh)}</div>
+          <div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>
+        </div>
+        <div class="detail-block tip-callout">
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 同义替换 / 考场防坑解析</div>
+          <div class="ctx-para-text">${esc(item.para)}</div>
+        </div>
+        ${renderWordActions(item.wid)}
+      ` : ''}
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>Enter</code> 核对/下一题 · <code>R</code> 播放 · <code>B</code> 词→块→句 · <code>S</code> 0.7x慢听 · <code>H</code> 看/关原文</p>
+    </div>
+  `;
+}
+
+// ---------- 5-Min Diagnostic View ----------
+function renderDiagnosticView() {
+  const hist = loadDiagHistory();
+  const ebCount = getEarBlindWids().length;
+
+  if (lstState.diagStatus === 'running') {
+    const q = lstState.diagItems[lstState.diagIdx];
+    const partLabel = q.part === 'A' ? 'Part A · 单音辨词' : (q.part === 'B' ? 'Part B · 语境选词' : 'Part C · 语境拼写');
+    const pct = Math.round(((lstState.diagIdx + 1) / lstState.diagItems.length) * 100);
+    return `
+      <div class="ctx-paper">
+        <div class="ctx-paper-top">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            <span class="tag tag-blue">雅思诊断 ${lstState.diagIdx + 1} / 15</span>
+            <span class="tag tag-amber">${partLabel}</span>
+            <span class="tag">${lstState.diagRate}x</span>
+          </div>
+          <button class="btn btn-xs" type="button" data-action="lst-diag-reset">退出诊断</button>
+        </div>
+        <div class="progress" style="margin:8px 0 14px"><div class="progress-bar" style="width:${pct}%"></div></div>
+        <div class="ctx-audio-hero">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="lst-play">${uiIcon('volume', 16)} 播放题目 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="lst-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm" type="button" data-action="lst-diag-skip">听不懂，跳过</button>
+        </div>
+        ${q.part === 'C' ? `
+          <div class="ctx-prompt-box">
+            <div class="ctx-prompt-text">${blankScript(q.item.script, q.item.ans, true)}</div>
+            <div class="ctx-script-zh" style="margin-top:8px">中文提示：${esc(q.item.zh)}</div>
+          </div>
+          <div class="ctx-input-row">
+            <input type="text" id="lstDiagSpellIn" class="input ctx-input" placeholder="输入空缺单词（首字母 ${esc((q.item.ans || '')[0] || '')}，${String(q.item.ans || '').length} 字符）" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button class="btn btn-primary" type="button" data-action="lst-diag-spell">提交</button>
+          </div>
+        ` : `
+          <div class="c6-target-banner">${q.part === 'A' ? '听单个王陆高频词，选出中文意思：' : `听语境句，选出空缺英文词（提示：${esc(q.item.zh)}）：`}</div>
+          <div class="c6-options c6-options-grid" role="group" aria-label="四个选项">
+            ${q.opts.map((opt, oi) => `<button class="c6-opt" type="button" data-action="lst-diag-pick" data-oi="${oi}"><span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span></button>`).join('')}
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  if (lstState.diagStatus === 'report' && hist.length) {
+    const latest = hist[0];
+    const meterCls = (s) => (s >= 4 ? 'ok' : (s >= 2 ? 'warn' : 'bad'));
+    let rxTitle = ''; let rxBody = ''; let rxStage = 's1'; let rxLabel = '立即去练「① 听句选词」';
+    if (latest.scoreA <= 2) {
+      rxTitle = '当前最大卡点：王陆单音听觉词库薄弱';
+      rxBody = '建议每天先用「⓪ 10词滚雪球」大声跟读 10 个词，把声音和中文连起来再听句子。';
+      rxStage = 's0'; rxLabel = '立即去练「⓪ 10词滚雪球」';
+    } else if (latest.scoreB <= 2) {
+      rxTitle = '当前最大卡点：词进长句后不容易抓出来';
+      rxBody = '建议用「① 听句选词」配合「词→块→句 (B)」，不急着拼写，先把长句里的关键词听熟。';
+      rxStage = 's1'; rxLabel = '立即去练「① 听句选词」';
+    } else if (latest.scoreC <= 2) {
+      rxTitle = '当前最大卡点：听得出但拼写输出不稳';
+      rxBody = '辨音已经不错！进入「② 提示填空」用首字母+词长提示稳步巩固拼写准确度。';
+      rxStage = 's2'; rxLabel = '立即去练「② 提示填空」';
+    } else {
+      rxTitle = '表现很稳！可以尝试关闭中文提示与提速';
+      rxBody = '三维基础都很扎实，建议把语速升到 0.9x–1.0x 并关闭中文提示进行考场模拟。';
+      rxStage = 's2'; rxLabel = '去「② 提示填空」挑战';
+    }
+    return `
+      <div class="ctx-paper">
+        <div class="ctx-paper-top">
+          <h3 style="margin:0;display:flex;align-items:center;gap:6px">${uiIcon('activity', 18)} 雅思听力 5 分钟诊断报告（${latest.rate}x）</h3>
+          <span class="tag tag-blue">总分 ${latest.total} / 15</span>
+        </div>
+        <div class="c6-diag-grid">
+          ${[
+            { t: 'A. 单音辨词力', s: latest.scoreA, sub: '听觉词库' },
+            { t: 'B. 语境抓词力', s: latest.scoreB, sub: '长句识别' },
+            { t: 'C. 听写拼写力', s: latest.scoreC, sub: '准确输出' }
+          ].map((d) => `
+            <div class="c6-diag-dim">
+              <div class="c6-diag-dim-title">${d.t}</div>
+              <div class="muted small">${d.sub}</div>
+              <div class="c6-diag-score">${d.s} / 5</div>
+              <div class="c6-diag-meter"><div class="c6-diag-fill ${meterCls(d.s)}" style="width:${d.s * 20}%"></div></div>
+            </div>
+          `).join('')}
+        </div>
+        <div class="c6-diag-rx">
+          <div style="font-weight:760;font-size:14.5px;margin-bottom:4px">${rxTitle}</div>
+          <div style="font-size:13.5px;line-height:1.6">${rxBody}</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary" type="button" data-action="lst-stage" data-stage="${rxStage}">${rxLabel}</button>
+          ${ebCount ? `<button class="btn btn-soft" type="button" data-action="lst-open-earblind">复训听觉盲区本（${ebCount} 词）</button>` : ''}
+          <button class="btn" type="button" data-action="lst-diag-start">重新测一次</button>
+        </div>
+        ${renderDiagHistory(hist)}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="ctx-paper">
+      <h2 style="margin:0 0 6px;display:flex;align-items:center;gap:7px">${uiIcon('activity', 19)} 雅思听力 5 分钟三维诊断</h2>
+      <p class="muted" style="margin:0 0 14px">基于当前章节随机抽取 15 题，一次性拆清「<strong>单音听不出</strong>」「<strong>长句抓不住</strong>」「<strong>拼写写不对</strong>」。错词自动汇入听觉盲区本。</p>
+      <div class="c6-diag-grid">
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">A. 单音辨词（5题）</div><div class="muted small">听单词选中文意思。</div></div>
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">B. 语境选词（5题）</div><div class="muted small">听语境长句选出空缺英文词。</div></div>
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">C. 语境拼写（5题）</div><div class="muted small">带首字母提示完成听写拼写。</div></div>
+      </div>
+      <div class="ctx-studio-controls" style="margin-bottom:14px">
+        <label class="muted small">测试语速
+          <select class="input input-sm" id="lstDiagRateSel">
+            <option value="0.8" ${lstState.diagRate === 0.8 ? 'selected' : ''}>0.8x（基础入门）</option>
+            <option value="0.85" ${lstState.diagRate === 0.85 ? 'selected' : ''}>0.85x（推荐基准）</option>
+            <option value="0.9" ${lstState.diagRate === 0.9 ? 'selected' : ''}>0.9x（接近真题）</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="button" data-action="lst-diag-start">${uiIcon('play', 14)} 开始 5 分钟诊断测试</button>
+        ${ebCount ? `<button class="btn btn-sm btn-soft" type="button" data-action="lst-open-earblind">去练听觉盲区本（${ebCount} 词）</button>` : ''}
+      </div>
+      ${renderDiagHistory(hist)}
+    </div>
+  `;
+}
+
+function renderDiagHistory(hist) {
+  if (!hist || !hist.length) return '';
+  return `
+    <div class="c6-diag-history">
+      <div class="muted small" style="font-weight:700">历史诊断记录（最近 ${hist.length} 次）</div>
+      ${hist.slice(0, 6).map((h) => {
+        const d = new Date(h.ts);
+        const dt = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        return `<div class="c6-diag-hrow"><span><strong>${h.total}/15</strong> · <span class="muted">${dt} · ${h.rate}x</span></span><span>单音 ${h.scoreA}/5 · 选词 ${h.scoreB}/5 · 拼写 ${h.scoreC}/5</span></div>`;
+      }).join('')}
+    </div>
+  `;
+}
+
+// ---------- Main Renderer ----------
 function renderListening(params = {}) {
   const data = getData();
   if (!data || !data.chapters || !data.chapters.length) {
-    return `
-      <div class="page-head">
-        <h1>${uiIcon('headphones', 22)} 雅思听力填空练习</h1>
-        <p class="muted">正在等待听力题库加载，请刷新页面重试。</p>
-      </div>
-      <div class="card empty-state">未检测到 <code>data/wanglu_context.js</code> 题库数据。</div>
-    `;
+    return `<div class="page-head"><h1>${uiIcon('headphones', 22)} 雅思听力精听填空</h1></div><div class="card empty-state">未检测到 <code>data/wanglu_context.js</code> 题库数据。</div>`;
   }
 
   if (params.unit && data.units[params.unit]) {
     const u = data.units[params.unit];
-    if (lstState.unitId !== u.id) {
-      lstState.chapterId = u.chapter || 'ch3';
-      lstState.unitId = u.id;
-    }
+    if (lstState.unitId !== u.id) { lstState.chapterId = u.chapter || 'ch3'; lstState.unitId = u.id; }
   }
+  if (['s0', 's1', 's2', 'diag'].includes(params.stage)) lstState.stage = params.stage;
 
   const chapters = data.chapters;
   const activeUnits = getChapterUnits(lstState.chapterId);
@@ -10081,218 +11609,134 @@ function renderListening(params = {}) {
     lstState.unitId = activeUnits[0].id;
   }
 
-  const deck = buildDeck(false);
+  const isDeckStage = lstState.stage === 's1' || lstState.stage === 's2';
+  const deck = isDeckStage ? buildDeck(false) : [];
   const stats = loadStats();
+  const ebCount = getEarBlindWids().length;
   const totalChWords = activeUnits.reduce((acc, u) => acc + (u.items || []).length, 0);
-  const activeUnitObj = activeUnits.find((u) => u.id === lstState.unitId);
-  const activeTitle = lstState.unitId === '__all__' ? `全章随机混合` : (activeUnitObj ? activeUnitObj.shortName : '');
-
-  const doneCount = Object.keys(lstState.results).length;
-  const rightCount = Object.values(lstState.results).filter((r) => r && r.ok).length;
-  const sessAcc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
+  const idx = Math.max(0, Math.min(Math.max(0, deck.length - 1), lstState.idx || 0));
 
   let bodyHtml = '';
-  if (!deck.length) {
+  if (lstState.stage === 's0') bodyHtml = renderSnowballView();
+  else if (lstState.stage === 'diag') bodyHtml = renderDiagnosticView();
+  else if (!deck.length) {
     bodyHtml = `
       <div class="ctx-paper empty-state" style="padding:36px 20px">
         <div style="font-size:16px;font-weight:720;color:var(--text)">当前筛选暂无题目</div>
-        <div class="muted small">
-          ${lstState.scope === 'weak' ? '本节目前还没有做错或标绿的单词，先切回「本节全部」开练吧！' : '请切换其他单元或章节。'}
-        </div>
-        ${lstState.scope === 'weak' ? `<button class="btn btn-sm btn-primary" type="button" data-action="lst-scope-all" style="margin-top:8px">切回本节全部</button>` : ''}
+        <div class="muted small">${lstState.scope === 'earblind' ? '听觉盲区本目前还没有词！' : (lstState.scope === 'weak' ? '本节还没有做错或标绿的词。' : '请切换其他单元。')}</div>
+        <button class="btn btn-sm btn-primary" type="button" data-action="lst-scope-all" style="margin-top:8px">切回本节全部</button>
       </div>
     `;
-  } else {
-    const idx = Math.max(0, Math.min(deck.length - 1, lstState.idx || 0));
-    const entry = deck[idx];
-    const item = entry.item;
-    const saved = lstState.results[idx];
-    const checked = lstState.checked || !!saved;
-    const isRight = saved ? saved.ok : lstState.isRight;
-    const inputVal = saved ? saved.input : lstState.inputVal;
-    const green = isWangluGreen(item.wid);
-    const pct = Math.round(((idx + 1) / Math.max(1, deck.length)) * 100);
-    const allDone = doneCount >= deck.length;
-
-    bodyHtml = `
-      <div class="ctx-paper">
-        <div class="ctx-paper-top">
-          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-            <span class="tag tag-blue">第 ${idx + 1} / ${deck.length} 题</span>
-            <span class="tag ${lstState.orderMode === 'shuffle' ? 'tag-green' : ''}">${lstState.orderMode === 'shuffle' ? '乱序' : '顺序'}</span>
-            <span class="tag tag-amber">${esc(item.scene || '考场语境')}</span>
-            ${lstState.unitId === '__all__' ? `<span class="tag">${esc(entry.unitName)}</span>` : ''}
-          </div>
-          <div class="ctx-mini-nav">
-            <button class="btn btn-xs" type="button" data-action="lst-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
-            <button class="btn btn-xs" type="button" data-action="lst-next" ${idx >= deck.length - 1 ? 'disabled' : ''}>下一题 ${uiIcon('chevron-right', 13)}</button>
-          </div>
-        </div>
-
-        <div class="lst-sess-meta muted small">
-          本轮已答 <b>${doneCount}</b> / ${deck.length}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${sessAcc}%</b>` : ' · 做一题看一题，答完按 Enter 立即看解析'}
-        </div>
-        <div class="progress" style="margin:6px 0 14px"><div class="progress-bar" style="width:${pct}%"></div></div>
-
-        <div class="ctx-audio-hero">
-          <button class="btn btn-primary ctx-play-hero" type="button" id="lstPlayBtn" data-action="lst-play">
-            ${uiIcon('volume', 16)} 播放${accentLabel()}原句 (R)
-          </button>
-          <span class="muted small">抓关键词与干扰修正，注意单复数与拼写</span>
-        </div>
-
-        <div class="ctx-prompt-box">
-          <div class="ctx-prompt-label">${lstState.promptView === 'note' ? '考场笔记挖空（同义替换提示）' : '原句挖空（精听抓词）'}</div>
-          <div class="ctx-prompt-text">
-            ${lstState.promptView === 'note' ? formatNoteHtml(item.note) : blankScript(item.script, item.ans)}
-          </div>
-        </div>
-
-        <div class="ctx-input-row">
-          <input type="text" id="lstInput" class="input ctx-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-            placeholder="输入空缺英文单词，按 Enter 核对…" value="${esc(inputVal)}" ${checked ? 'readonly' : ''}>
-          ${!checked ? `
-            <button class="btn btn-primary" type="button" data-action="lst-check">核对答案</button>
-            <button class="btn" type="button" data-action="lst-reveal">看答案</button>
-          ` : `
-            <button class="btn btn-primary" type="button" data-action="lst-next">${idx < deck.length - 1 ? '下一题 →' : '再来一轮'}</button>
-          `}
-        </div>
-
-        ${checked ? `
-          <div class="ctx-verdict ${isRight ? 'ok' : 'bad'}">
-            ${isRight
-              ? `${uiIcon('check', 16)} 拼写完全正确：<strong>${esc(item.ans)}</strong>`
-              : `${uiIcon('x', 16)} 正确答案：<strong>${esc(item.ans)}</strong>${inputVal ? `<span class="muted small">（你的输入：${esc(inputVal)}）</span>` : '<span class="muted small">（已跳过）</span>'}`}
-          </div>
-
-          <div class="ctx-script-box">
-            <div class="ctx-script-head">
-              <span class="muted small" style="font-weight:660">听力原文</span>
-              <button class="btn btn-xs btn-soft" type="button" data-action="lst-play">${uiIcon('volume', 13)} 重播</button>
-            </div>
-            <div class="ctx-script-en">${highlightScript(item.script, item.ans)}</div>
-            <div class="ctx-script-zh">${esc(item.zh)}</div>
-          </div>
-
-          <div class="detail-block tip-callout">
-            <div class="detail-label">${uiIcon('lightbulb', 14)} 同义替换 / 考场防坑解析</div>
-            <div class="ctx-para-text">${esc(item.para)}</div>
-          </div>
-
-          <div class="btn-row" style="margin-top:12px">
-            <button class="btn btn-sm ${green ? 'btn-success' : ''}" type="button" data-action="lst-green" data-wid="${esc(item.wid)}">
-              <span class="green-dot" aria-hidden="true"></span> ${green ? '已标绿强化' : '标绿强化 (G)'}
-            </button>
-            <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(item.wid)}">${uiIcon('book', 13)} 词汇详情</button>
-            <button class="btn btn-sm" type="button" data-action="lst-retry">${uiIcon('rotate-ccw', 13)} 重做此题</button>
-          </div>
-        ` : ''}
-
-        ${allDone ? `
-          <div class="ctx-summary-bar">
-            <div>
-              <strong>本轮全部完成：${rightCount} / ${deck.length}（正确率 ${sessAcc}%）</strong>
-              <div class="muted small">错题已自动记录，可点「重新洗牌」再来一轮乱序巩固。</div>
-            </div>
-            <div class="btn-row tight">
-              <button class="btn btn-sm btn-primary" type="button" data-action="lst-reshuffle">${uiIcon('refresh', 13)} 重新洗牌再练</button>
-            </div>
-          </div>
-        ` : ''}
-
-        <p class="muted small center" style="margin:14px 0 0">快捷键：<code>Enter</code> 核对/下一题 · <code>R</code> 重播 · <code>G</code> 标绿 · <code>← / →</code> 切题</p>
-      </div>
-    `;
-  }
+  } else if (lstState.stage === 's1') bodyHtml = renderStage1Card(deck[idx], idx, deck.length);
+  else bodyHtml = renderStage2Card(deck[idx], idx, deck.length);
 
   return `
     <div id="listeningRoot">
       <div class="page-head">
         <div class="page-head-row">
           <div>
-            <h1>${uiIcon('headphones', 22)} 雅思听力填空练习</h1>
-            <p class="muted">独立语境精听板块 · 默认乱序防猜词 · 做一题看一题 · 美音优先兼顾六级 / 大英赛 / 雅思</p>
+            <h1>${uiIcon('headphones', 22)} 雅思听力精听填空 <span class="tag tag-green">基础友好版</span></h1>
+            <p class="muted">全量 5,873 王陆高频词 · 10词滚雪球 / 听句选词 / 提示填空 / 5分钟三维诊断 · 原生 0.8x 慢速</p>
           </div>
-          <span class="tag tag-blue">${esc(activeTitle)} · ${deck.length} 题</span>
+          <button class="c6-ear-pill" type="button" data-action="lst-open-earblind" title="点击专练雅思听觉盲区本">
+            ${uiIcon('headphones', 13)} 听觉盲区本 <b>${ebCount}</b> 词
+          </button>
         </div>
       </div>
 
-      <div class="unit-bar">
-        <div class="unit-bar-top">
-          <div class="unit-groups" role="tablist" aria-label="章节选择">
-            ${chapters.map((ch) => `
-              <button class="chip ${ch.id === lstState.chapterId ? 'chip-active' : ''}" type="button"
-                ${ch.ready ? `data-action="lst-chapter" data-ch="${esc(ch.id)}"` : 'disabled style="opacity:0.55;cursor:not-allowed"'}>
-                <span>${esc(ch.title.split('·')[0].trim())}</span>
-                <span class="chip-count">${ch.ready ? `${ch.totalWords}词` : '待补'}</span>
-              </button>
-            `).join('')}
+      ${lstState.stage !== 'diag' ? `
+        <div class="unit-bar">
+          <div class="unit-bar-top">
+            <div class="unit-groups" role="tablist" aria-label="章节选择">
+              ${chapters.map((ch) => `
+                <button class="chip ${ch.id === lstState.chapterId ? 'chip-active' : ''}" type="button"
+                  ${ch.ready ? `data-action="lst-chapter" data-ch="${esc(ch.id)}"` : 'disabled style="opacity:0.55;cursor:not-allowed"'}>
+                  <span>${esc(ch.title.split('·')[0].trim())}</span>
+                  <span class="chip-count">${ch.ready ? `${ch.totalWords}词` : '待补'}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          <div class="unit-ribbon" role="tablist" aria-label="小节选择">
+            <button class="chip chip-sm ${lstState.unitId === '__all__' ? 'chip-active' : ''}" type="button" data-action="lst-unit" data-unit="__all__">
+              <span>全章随机混合</span><span class="chip-count">${totalChWords}</span>
+            </button>
+            ${activeUnits.map((u) => {
+              const practiced = (u.items || []).filter((it) => !!stats[it.wid]).length;
+              return `<button class="chip chip-sm ${lstState.unitId === u.id ? 'chip-active' : ''}" type="button" data-action="lst-unit" data-unit="${esc(u.id)}"><span>${esc(u.shortName || u.name)}</span><span class="chip-count">${practiced ? `${practiced}/` : ''}${(u.items || []).length}</span></button>`;
+            }).join('')}
           </div>
         </div>
-        <div class="unit-ribbon" role="tablist" aria-label="小节选择">
-          <button class="chip chip-sm ${lstState.unitId === '__all__' ? 'chip-active' : ''}" type="button" data-action="lst-unit" data-unit="__all__">
-            <span>全章随机混合</span><span class="chip-count">${totalChWords}</span>
-          </button>
-          ${activeUnits.map((u) => {
-            const practiced = (u.items || []).filter((it) => !!stats[it.wid]).length;
-            return `
-              <button class="chip chip-sm ${lstState.unitId === u.id ? 'chip-active' : ''}" type="button" data-action="lst-unit" data-unit="${esc(u.id)}">
-                <span>${esc(u.shortName || u.name)}</span>
-                <span class="chip-count">${practiced ? `${practiced}/` : ''}${(u.items || []).length}</span>
-              </button>
-            `;
-          }).join('')}
-        </div>
-      </div>
+      ` : ''}
 
       <div class="card ctx-studio">
         <div class="ctx-studio-controls" style="margin-top:0">
-          <div class="seg seg-sm" aria-label="出题顺序">
-            <button class="seg-btn ${lstState.orderMode === 'shuffle' ? 'active' : ''}" type="button" data-action="lst-order" data-order="shuffle">乱序随机</button>
-            <button class="seg-btn ${lstState.orderMode === 'original' ? 'active' : ''}" type="button" data-action="lst-order" data-order="original">原书顺序</button>
-          </div>
-          <button class="btn btn-xs btn-soft" type="button" data-action="lst-reshuffle">${uiIcon('refresh', 12)} 重新洗牌</button>
-          <div class="seg seg-sm" aria-label="挖空形式">
-            <button class="seg-btn ${lstState.promptView === 'note' ? 'active' : ''}" type="button" data-action="lst-pview" data-pview="note">笔记挖空</button>
-            <button class="seg-btn ${lstState.promptView === 'script' ? 'active' : ''}" type="button" data-action="lst-pview" data-pview="script">原句挖空</button>
+          <div class="c6-stage-tabs" role="tablist" aria-label="训练模式">
+            <button class="seg-btn ${lstState.stage === 's0' ? 'active' : ''}" type="button" data-action="lst-stage" data-stage="s0">⓪ 10词滚雪球</button>
+            <button class="seg-btn ${lstState.stage === 's1' ? 'active' : ''}" type="button" data-action="lst-stage" data-stage="s1">① 听句选词</button>
+            <button class="seg-btn ${lstState.stage === 's2' ? 'active' : ''}" type="button" data-action="lst-stage" data-stage="s2">② 提示填空</button>
+            <button class="seg-btn ${lstState.stage === 'diag' ? 'active' : ''}" type="button" data-action="lst-stage" data-stage="diag">${uiIcon('activity', 13)} 5分钟诊断</button>
           </div>
         </div>
 
-        <div class="ctx-studio-controls">
-          <label class="muted small">题量
-            <select class="input input-sm" id="lstScopeSel">
-              <option value="all" ${lstState.scope === 'all' ? 'selected' : ''}>本节全部</option>
-              <option value="20" ${lstState.scope === '20' ? 'selected' : ''}>随机抽 20 题</option>
-              <option value="30" ${lstState.scope === '30' ? 'selected' : ''}>随机抽 30 题</option>
-              <option value="50" ${lstState.scope === '50' ? 'selected' : ''}>随机抽 50 题</option>
-              <option value="weak" ${lstState.scope === 'weak' ? 'selected' : ''}>仅错题与标绿</option>
-            </select>
-          </label>
-          <label class="muted small">口音
-            <select class="input input-sm" id="lstAccentSel">
-              <option value="us" ${lstState.accent === 'us' ? 'selected' : ''}>标准美音（六级/大英赛）</option>
-              <option value="uk" ${lstState.accent === 'uk' ? 'selected' : ''}>标准英音（雅思）</option>
-              <option value="alt" ${lstState.accent === 'alt' ? 'selected' : ''}>美英交替</option>
-            </select>
-          </label>
-          <label class="muted small">语速
-            <select class="input input-sm" id="lstRateSel">
-              ${[0.8, 0.9, 1.0, 1.15, 1.25].map((x) => `<option value="${x}" ${Number(lstState.rate) === x ? 'selected' : ''}>${x}x${x === 1 ? '（标准）' : ''}</option>`).join('')}
-            </select>
-          </label>
-          <label class="check small"><input type="checkbox" id="lstAutoPlay" ${lstState.autoPlay ? 'checked' : ''}> 切题自动播报</label>
-        </div>
-
-        <div class="lst-offline-bar">
-          <span class="tag" id="lstCacheStat">检测本节离线音频…</span>
-          <div class="btn-row tight">
-            ${lstState.caching
-              ? `<span class="tag tag-blue" id="lstCacheProg">缓存中 ${lstState.cacheDone}/${lstState.cacheTotal}…</span><button class="btn btn-xs btn-danger" type="button" data-action="lst-cache-cancel">取消</button>`
-              : `<button class="btn btn-xs btn-soft" type="button" data-action="lst-cache-unit" ${deck.length ? '' : 'disabled'}>${uiIcon('download', 12)} 缓存当前 ${deck.length} 句音频</button>`}
-            <button class="btn btn-xs" type="button" data-action="nav" data-to="settings">${uiIcon('package', 12)} 导入 .vpack</button>
+        ${isDeckStage ? `
+          <div class="ctx-studio-controls">
+            <div class="seg seg-sm"><button class="seg-btn ${lstState.orderMode === 'shuffle' ? 'active' : ''}" type="button" data-action="lst-order" data-order="shuffle">乱序</button><button class="seg-btn ${lstState.orderMode === 'original' ? 'active' : ''}" type="button" data-action="lst-order" data-order="original">顺序</button></div>
+            <button class="btn btn-xs btn-soft" type="button" data-action="lst-reshuffle">${uiIcon('refresh', 12)} 洗牌</button>
+            <div class="seg seg-sm"><button class="seg-btn ${lstState.promptView === 'script' ? 'active' : ''}" type="button" data-action="lst-pview" data-pview="script">原句挖空</button><button class="seg-btn ${lstState.promptView === 'note' ? 'active' : ''}" type="button" data-action="lst-pview" data-pview="note">笔记挖空</button></div>
+            <label class="muted small">范围
+              <select class="input input-sm" id="lstScopeSel">
+                <option value="all" ${lstState.scope === 'all' ? 'selected' : ''}>本节全部</option>
+                <option value="20" ${lstState.scope === '20' ? 'selected' : ''}>随机抽 20 题</option>
+                <option value="30" ${lstState.scope === '30' ? 'selected' : ''}>随机抽 30 题</option>
+                <option value="50" ${lstState.scope === '50' ? 'selected' : ''}>随机抽 50 题</option>
+                <option value="weak" ${lstState.scope === 'weak' ? 'selected' : ''}>仅错题与标绿</option>
+                <option value="earblind" ${lstState.scope === 'earblind' ? 'selected' : ''}>仅听觉盲区 (${ebCount})</option>
+              </select>
+            </label>
           </div>
-        </div>
+          <div class="ctx-studio-controls">
+            <label class="muted small">口音
+              <select class="input input-sm" id="lstAccentSel">
+                <option value="us" ${lstState.accent === 'us' ? 'selected' : ''}>标准美音（六级/大英赛）</option>
+                <option value="uk" ${lstState.accent === 'uk' ? 'selected' : ''}>标准英音（雅思）</option>
+                <option value="alt" ${lstState.accent === 'alt' ? 'selected' : ''}>美英交替</option>
+              </select>
+            </label>
+            <label class="muted small">语速
+              <select class="input input-sm" id="lstRateSel">
+                ${SPEED_OPTIONS.map((o) => `<option value="${o.v}" ${Math.abs(Number(lstState.rate) - o.v) < 0.01 ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="check small"><input type="checkbox" id="lstZhHint" ${lstState.showZhHint ? 'checked' : ''}> 中文提示</label>
+            ${lstState.stage === 's2' ? `<label class="check small"><input type="checkbox" id="lstSpellHint" ${lstState.spellHint ? 'checked' : ''}> 首字母提示</label>` : ''}
+            <label class="check small"><input type="checkbox" id="lstAutoPlay" ${lstState.autoPlay ? 'checked' : ''}> 自动播</label>
+          </div>
+          <div class="lst-offline-bar">
+            <span class="tag" id="lstCacheStat">检测本节离线音频…</span>
+            <div class="btn-row tight">
+              ${lstState.caching
+                ? `<span class="tag tag-blue" id="lstCacheProg">缓存中 ${lstState.cacheDone}/${lstState.cacheTotal}…</span><button class="btn btn-xs btn-danger" type="button" data-action="lst-cache-cancel">取消</button>`
+                : `<button class="btn btn-xs btn-soft" type="button" data-action="lst-cache-unit" ${deck.length ? '' : 'disabled'}>${uiIcon('download', 12)} 缓存当前 ${deck.length} 句音频</button>`}
+              <button class="btn btn-xs" type="button" data-action="nav" data-to="settings">${uiIcon('package', 12)} 导入 .vpack</button>
+            </div>
+          </div>
+        ` : (lstState.stage === 's0' ? `
+          <div class="ctx-studio-controls">
+            <label class="muted small">口音
+              <select class="input input-sm" id="lstAccentSel">
+                <option value="us" ${lstState.accent === 'us' ? 'selected' : ''}>标准美音</option>
+                <option value="uk" ${lstState.accent === 'uk' ? 'selected' : ''}>标准英音</option>
+              </select>
+            </label>
+            <label class="muted small">原生慢速
+              <select class="input input-sm" id="lstRateSel">
+                ${SPEED_OPTIONS.map((o) => `<option value="${o.v}" ${Math.abs(Number(lstState.rate) - o.v) < 0.01 ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="check small"><input type="checkbox" id="lstAutoPlay" ${lstState.autoPlay ? 'checked' : ''}> 自动播</label>
+          </div>
+        ` : '')}
       </div>
 
       ${bodyHtml}
@@ -10300,99 +11744,68 @@ function renderListening(params = {}) {
   `;
 }
 
+// ---------- Actions & Keyboard ----------
 function submitCurrent(revealOnly, rerender) {
   const entry = lstState.deck[lstState.idx];
   if (!entry) return;
   const item = entry.item;
   const inp = document.getElementById('lstInput');
   const raw = revealOnly ? '' : (inp ? inp.value : lstState.inputVal);
-  if (!revealOnly && !String(raw || '').trim()) {
-    toast('请先输入听到的英文单词，或点「看答案」', 'error');
-    if (inp) inp.focus();
-    return;
-  }
+  if (!revealOnly && !String(raw || '').trim()) { toast('请先输入单词，或点「看答案」', 'error'); if (inp) inp.focus(); return; }
   const ok = !revealOnly && checkAns(item, raw);
-  lstState.inputVal = raw;
-  lstState.checked = true;
-  lstState.isRight = ok;
+  lstState.inputVal = raw; lstState.checked = true; lstState.isRight = ok; lstState.stepPhase = 2;
   lstState.results[lstState.idx] = { input: raw, ok };
   saveWordResult(item.wid, ok);
+  if (ok) markEarBlindHit(item.wid); else markEarBlindMiss(item.wid);
   if (rerender) rerender();
 }
 
 function advanceIdx(delta, rerender) {
   if (!lstState.deck.length) return;
-  stopSpeech();
+  stopListeningPlayer();
   const next = lstState.idx + delta;
   if (next < 0 || next >= lstState.deck.length) return;
   lstState.idx = next;
   const saved = lstState.results[next];
-  lstState.inputVal = saved ? saved.input : '';
+  lstState.inputVal = saved ? (saved.input || '') : '';
   lstState.checked = !!saved;
   lstState.isRight = saved ? saved.ok : false;
+  lstState.peekTranscript = false;
+  lstState.stepPhase = 1;
   if (rerender) rerender();
-  if (lstState.autoPlay && !saved && lstState.deck[next]) {
-    playCurrentItem(lstState.deck[next], next);
-  }
-  setTimeout(() => {
-    const inp = document.getElementById('lstInput');
-    if (inp && !inp.readOnly) { try { inp.focus({ preventScroll: true }); } catch (e) {} }
-  }, 40);
+  if (lstState.autoPlay && !saved) playCurrent();
 }
 
 async function startCacheDeck(rerender) {
   if (lstState.caching || !lstState.deck.length) return;
   const ctrl = new AbortController();
-  lstState.caching = true;
-  lstState.cacheCtrl = ctrl;
-  lstState.cacheDone = 0;
-  lstState.cacheTotal = lstState.deck.length;
+  lstState.caching = true; lstState.cacheCtrl = ctrl; lstState.cacheDone = 0; lstState.cacheTotal = lstState.deck.length;
   if (rerender) rerender();
-
   const accent = lstState.accent === 'uk' ? 'en-GB' : 'en-US';
   const items = lstState.deck.map((e) => ({ headword: e.item.script }));
   let lastUi = 0;
-  const res = await cacheWordsNeuralAudio(items, { accent }, (p) => {
-    lstState.cacheDone = p.done;
-    lstState.cacheTotal = p.total;
+  const res = await cacheWordsNeuralAudio(items, { accent, rate: lstState.rate }, (p) => {
+    lstState.cacheDone = p.done; lstState.cacheTotal = p.total;
     const now = Date.now();
     if (now - lastUi >= 120 || p.done >= p.total) {
-      lastUi = now;
-      const badge = document.getElementById('lstCacheProg');
-      if (badge) badge.textContent = `缓存中 ${p.done}/${p.total}…`;
+      lastUi = now; const b = document.getElementById('lstCacheProg'); if (b) b.textContent = `缓存中 ${p.done}/${p.total}…`;
     }
   }, ctrl.signal);
-
-  lstState.caching = false;
-  lstState.cacheCtrl = null;
+  lstState.caching = false; lstState.cacheCtrl = null;
   if (rerender) rerender();
-
-  if (res.unavailable) {
-    toast('当前网络无法连接神经语音服务：请用电脑打包 .vpack 离线包导入手机', 'error', 4200);
-  } else if (res.aborted) {
-    toast(`已取消缓存（新增 ${res.newlyCached} 句）`);
-  } else {
-    toast(`离线缓存完成：新增 ${res.newlyCached} 句（已有 ${res.skipped} 句）`, 'success', 3600);
-  }
+  if (res.unavailable) toast('无法连接神经语音服务：请用电脑打包 .vpack 导入手机', 'error', 4200);
+  else if (res.aborted) toast(`已取消缓存（新增 ${res.newlyCached} 句）`);
+  else toast(`缓存完成：新增 ${res.newlyCached} 句（已有 ${res.skipped} 句）`, 'success');
 }
 function afterListeningRender(rerender) {
   if (!document.getElementById('listeningRoot')) return;
-
-  const bind = (id, fn) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('change', () => fn(el));
-  };
-  bind('lstScopeSel', (el) => {
-    stopSpeech();
-    lstState.scope = el.value;
-    buildDeck(true);
-    if (rerender) rerender();
-  });
-  bind('lstAccentSel', (el) => {
-    lstState.accent = el.value;
-    if (rerender) rerender();
-  });
-  bind('lstRateSel', (el) => { lstState.rate = Number(el.value) || 1.0; });
+  const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('change', () => fn(el)); };
+  bind('lstScopeSel', (el) => { stopListeningPlayer(); lstState.scope = el.value; buildDeck(true); rerender(); });
+  bind('lstAccentSel', (el) => { lstState.accent = el.value; rerender(); });
+  bind('lstRateSel', (el) => { lstState.rate = Number(el.value) || 0.8; rerender(); });
+  bind('lstDiagRateSel', (el) => { lstState.diagRate = Number(el.value) || 0.85; });
+  bind('lstZhHint', (el) => { lstState.showZhHint = el.checked; rerender(); });
+  bind('lstSpellHint', (el) => { lstState.spellHint = el.checked; rerender(); });
   bind('lstAutoPlay', (el) => { lstState.autoPlay = el.checked; });
 
   const inp = document.getElementById('lstInput');
@@ -10400,137 +11813,181 @@ function afterListeningRender(rerender) {
     inp.addEventListener('input', () => { lstState.inputVal = inp.value; });
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
+        e.preventDefault(); e.stopPropagation();
         if (lstState.checked || lstState.results[lstState.idx]) {
           if (lstState.idx < lstState.deck.length - 1) advanceIdx(1, rerender);
-          else {
-            buildDeck(true);
-            if (rerender) rerender();
-          }
-        } else {
-          submitCurrent(false, rerender);
-        }
+          else { buildDeck(true); rerender(); }
+        } else submitCurrent(false, rerender);
       }
     });
   }
-
-  // Preload next 3 sentences for snappy playback
-  if (lstState.deck.length) {
-    const up = lstState.deck.slice(lstState.idx, lstState.idx + 3).map((e) => ({ headword: e.item.script }));
-    preloadItems(up, { accent: resolveAccent(lstState.idx) });
+  const dInp = document.getElementById('lstDiagSpellIn');
+  if (dInp) {
+    dInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); submitDiagSpell(false); rerender(); if (lstState.diagStatus === 'running' && lstState.autoPlay) playCurrent(); }
+    });
   }
 
-  refreshCacheStatusAsync();
+  if ((lstState.stage === 's1' || lstState.stage === 's2') && lstState.deck.length) {
+    const up = lstState.deck.slice(lstState.idx, lstState.idx + 3).map((e) => ({ headword: e.item.script }));
+    preloadItems(up, { accent: resolveAccent(lstState.idx), rate: lstState.rate });
+    refreshCacheStatusAsync();
+  }
 }
 function handleListeningAction(action, el, rerender) {
   if (!action || !action.startsWith('lst-')) return false;
+  const cur = lstState.deck[lstState.idx];
 
   switch (action) {
     case 'lst-chapter':
-      stopSpeech();
-      lstState.chapterId = el.dataset.ch || 'ch3';
-      lstState.unitId = '';
-      lstState.deckKey = '';
-      rerender();
-      return true;
+      stopListeningPlayer(); lstState.chapterId = el.dataset.ch || 'ch3'; lstState.unitId = ''; lstState.deckKey = '';
+      if (lstState.stage === 's0') initSnowball(0);
+      rerender(); return true;
     case 'lst-unit':
-      stopSpeech();
-      lstState.unitId = el.dataset.unit || 'wanglu_3_2';
-      lstState.deckKey = '';
-      rerender();
-      return true;
+      stopListeningPlayer(); lstState.unitId = el.dataset.unit || 'wanglu_3_2'; lstState.deckKey = '';
+      if (lstState.stage === 's0') initSnowball(lstState.unitId === '__all__' ? 'random' : 0);
+      rerender(); return true;
+    case 'lst-stage':
+      stopListeningPlayer(); lstState.stage = ['s0', 's1', 's2', 'diag'].includes(el.dataset.stage) ? el.dataset.stage : 's1'; lstState.deckKey = '';
+      if (lstState.stage === 's0') initSnowball(lstState.sbGroup);
+      rerender(); return true;
+    case 'lst-open-earblind':
+      stopListeningPlayer(); lstState.stage = 's0'; initSnowball('earblind'); rerender(); return true;
     case 'lst-order':
-      stopSpeech();
-      lstState.orderMode = el.dataset.order === 'original' ? 'original' : 'shuffle';
-      buildDeck(true);
-      rerender();
-      return true;
+      stopListeningPlayer(); lstState.orderMode = el.dataset.order === 'original' ? 'original' : 'shuffle'; buildDeck(true); rerender(); return true;
     case 'lst-reshuffle':
-      stopSpeech();
-      lstState.orderMode = 'shuffle';
-      buildDeck(true);
-      toast('已重新随机打乱顺序');
-      rerender();
-      return true;
+      stopListeningPlayer(); lstState.orderMode = 'shuffle'; buildDeck(true); toast('已重新随机打乱顺序'); rerender(); return true;
     case 'lst-scope-all':
-      stopSpeech();
-      lstState.scope = 'all';
-      buildDeck(true);
-      rerender();
-      return true;
+      stopListeningPlayer(); lstState.scope = 'all'; buildDeck(true); rerender(); return true;
     case 'lst-pview':
-      lstState.promptView = el.dataset.pview === 'script' ? 'script' : 'note';
-      rerender();
+      lstState.promptView = el.dataset.pview === 'note' ? 'note' : 'script'; rerender(); return true;
+    case 'lst-play': playCurrent(); return true;
+    case 'lst-play-slow': playCurrent(0.7); return true;
+    case 'lst-play-bridge':
+      if (lstState.stage === 's0') {
+        const it = lstState.sbPhase === 'learn' ? lstState.sbItems[lstState.sbLearnIdx] : lstState.sbQueue[0];
+        if (it) playBridgeSequence(it, resolveAccent(0), lstState.rate);
+      } else if (cur && cur.item) playBridgeSequence(cur.item, resolveAccent(lstState.idx), lstState.rate);
       return true;
-    case 'lst-play':
-      if (lstState.deck[lstState.idx]) playCurrentItem(lstState.deck[lstState.idx], lstState.idx);
+    case 'lst-toggle-peek':
+      if (!lstState.peekTranscript) { lstState.peekTranscript = true; lstState.stepPhase = 2; }
+      else { lstState.peekTranscript = false; lstState.stepPhase = 3; }
+      rerender(); return true;
+    case 'lst-toggle-loop':
+      lstState.loopOne = !lstState.loopOne; toast(lstState.loopOne ? '已开启单句循环' : '已关闭循环'); rerender(); return true;
+    case 'lst-pick-s1':
+      if (cur && cur.item && !lstState.results[lstState.idx]) {
+        const oi = Number(el.dataset.oi);
+        const ok = !!(getS1Choices(lstState.idx, cur)[oi] && getS1Choices(lstState.idx, cur)[oi].ok);
+        lstState.results[lstState.idx] = { picked: oi, ok };
+        lstState.stepPhase = 2;
+        saveWordResult(cur.item.wid, ok);
+        if (ok) markEarBlindHit(cur.item.wid); else markEarBlindMiss(cur.item.wid);
+        rerender();
+      }
       return true;
-    case 'lst-check':
-      submitCurrent(false, rerender);
-      return true;
-    case 'lst-reveal':
-      submitCurrent(true, rerender);
-      return true;
-    case 'lst-retry':
-      delete lstState.results[lstState.idx];
-      lstState.inputVal = '';
-      lstState.checked = false;
-      lstState.isRight = false;
-      rerender();
-      return true;
-    case 'lst-prev':
-      advanceIdx(-1, rerender);
-      return true;
+    case 'lst-check': submitCurrent(false, rerender); return true;
+    case 'lst-reveal': submitCurrent(true, rerender); return true;
+    case 'lst-prev': advanceIdx(-1, rerender); return true;
     case 'lst-next':
       if (lstState.idx < lstState.deck.length - 1) advanceIdx(1, rerender);
-      else {
-        buildDeck(true);
-        toast('已开启新一轮乱序练习');
-        rerender();
-      }
+      else { buildDeck(true); toast('已开启新一轮乱序练习'); rerender(); }
       return true;
-    case 'lst-green': {
-      const wid = el.dataset.wid;
-      if (wid) {
-        const on = toggleWangluGreen(wid);
-        toast(on ? '已标绿强化（与王陆词库互通）' : '已取消绿色标记');
-        rerender();
-      }
+    // Stage 0 Snowball
+    case 'lst-sb-group': {
+      stopListeningPlayer();
+      const rawG = el.dataset.group;
+      initSnowball(rawG === 'random' || rawG === 'earblind' ? rawG : (Number(rawG) || 0));
+      rerender();
+      if (lstState.autoPlay && lstState.sbItems[0]) playSingleLine(getWordHeadword(lstState.sbItems[0]), resolveAccent(0), lstState.rate, lstState.sbItems[0].wid, false);
       return true;
     }
-    case 'lst-cache-unit':
-      startCacheDeck(rerender);
+    case 'lst-sb-learn-prev':
+      stopListeningPlayer(); if (lstState.sbLearnIdx > 0) lstState.sbLearnIdx--; rerender();
+      if (lstState.autoPlay && lstState.sbItems[lstState.sbLearnIdx]) playSingleLine(getWordHeadword(lstState.sbItems[lstState.sbLearnIdx]), resolveAccent(0), lstState.rate, lstState.sbItems[lstState.sbLearnIdx].wid, false);
       return true;
-    case 'lst-cache-cancel':
-      if (lstState.cacheCtrl) {
-        try { lstState.cacheCtrl.abort(); } catch (e) {}
+    case 'lst-sb-learn-next':
+      stopListeningPlayer();
+      if (lstState.sbLearnIdx < lstState.sbItems.length - 1) {
+        lstState.sbLearnIdx++; rerender();
+        if (lstState.autoPlay && lstState.sbItems[lstState.sbLearnIdx]) playSingleLine(getWordHeadword(lstState.sbItems[lstState.sbLearnIdx]), resolveAccent(0), lstState.rate, lstState.sbItems[lstState.sbLearnIdx].wid, false);
+      } else {
+        startSnowballQuiz(); rerender();
+        if (lstState.autoPlay && lstState.sbQueue[0]) playSingleLine(getWordHeadword(lstState.sbQueue[0]), resolveAccent(0), lstState.rate, lstState.sbQueue[0].wid, false);
       }
-      lstState.caching = false;
-      rerender();
       return true;
-    default:
-      return false;
+    case 'lst-sb-start-quiz':
+      stopListeningPlayer(); startSnowballQuiz(); rerender();
+      if (lstState.autoPlay && lstState.sbQueue[0]) playSingleLine(getWordHeadword(lstState.sbQueue[0]), resolveAccent(0), lstState.rate, lstState.sbQueue[0].wid, false);
+      return true;
+    case 'lst-sb-back-learn':
+      stopListeningPlayer(); lstState.sbPhase = 'learn'; lstState.sbLearnIdx = 0; lstState.sbFeedback = null; rerender(); return true;
+    case 'lst-sb-hint-sentence':
+      if (lstState.sbQueue[0]) playSingleLine(lstState.sbQueue[0].script, resolveAccent(0), lstState.rate, lstState.sbQueue[0].wid, false);
+      return true;
+    case 'lst-sb-pick': answerSnowball(Number(el.dataset.oi), false); rerender(); return true;
+    case 'lst-sb-skip': answerSnowball(-1, true); rerender(); return true;
+    case 'lst-sb-fb-next': advanceSnowballFeedback(); rerender(); return true;
+    // Diagnostic
+    case 'lst-diag-start': stopListeningPlayer(); startDiagnostic(); rerender(); if (lstState.autoPlay) playCurrent(); return true;
+    case 'lst-diag-reset': stopListeningPlayer(); lstState.diagStatus = 'idle'; rerender(); return true;
+    case 'lst-diag-pick': submitDiagChoice(Number(el.dataset.oi), false); rerender(); if (lstState.diagStatus === 'running' && lstState.autoPlay) playCurrent(); return true;
+    case 'lst-diag-spell': submitDiagSpell(false); rerender(); if (lstState.diagStatus === 'running' && lstState.autoPlay) playCurrent(); return true;
+    case 'lst-diag-skip':
+      if (lstState.diagItems[lstState.diagIdx]?.part === 'C') submitDiagSpell(true);
+      else submitDiagChoice(-1, true);
+      rerender(); if (lstState.diagStatus === 'running' && lstState.autoPlay) playCurrent(); return true;
+    // Word markers & cache
+    case 'lst-toggle-earblind':
+      if (el.dataset.wid) { toast(toggleEarBlindManual(el.dataset.wid) ? '已加入听觉盲区本' : '已移出听觉盲区本'); rerender(); }
+      return true;
+    case 'lst-green':
+      if (el.dataset.wid) { toast(toggleWangluGreen(el.dataset.wid) ? '已标绿强化（与王陆词库互通）' : '已取消绿色标记'); rerender(); }
+      return true;
+    case 'lst-cache-unit': startCacheDeck(rerender); return true;
+    case 'lst-cache-cancel':
+      if (lstState.cacheCtrl) { try { lstState.cacheCtrl.abort(); } catch (e) {} }
+      lstState.caching = false; rerender(); return true;
+    default: return false;
   }
 }
 function handleListeningKey(e, rerender) {
   if (!document.getElementById('listeningRoot')) return false;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
-  const cur = lstState.deck[lstState.idx];
-  if (e.key === 'r' || e.key === 'R') {
+
+  if (e.key === 'r' || e.key === 'R') { e.preventDefault(); playCurrent(); return true; }
+  if (e.key === 's' || e.key === 'S') { e.preventDefault(); playCurrent(0.7); return true; }
+  if (e.key === 'b' || e.key === 'B') {
     e.preventDefault();
-    if (cur) playCurrentItem(cur, lstState.idx);
-    return true;
-  }
-  if (e.key === 'g' || e.key === 'G') {
-    e.preventDefault();
-    if (cur) {
-      const on = toggleWangluGreen(cur.item.wid);
-      toast(on ? '已标绿强化' : '已取消绿色标记');
-      if (rerender) rerender();
+    if (lstState.stage === 's0') {
+      const it = lstState.sbPhase === 'learn' ? lstState.sbItems[lstState.sbLearnIdx] : lstState.sbQueue[0];
+      if (it) playBridgeSequence(it, resolveAccent(0), lstState.rate);
+    } else if (lstState.deck[lstState.idx]) {
+      playBridgeSequence(lstState.deck[lstState.idx].item, resolveAccent(lstState.idx), lstState.rate);
     }
     return true;
+  }
+  if (e.key === 'h' || e.key === 'H') {
+    e.preventDefault();
+    if (!lstState.peekTranscript) { lstState.peekTranscript = true; lstState.stepPhase = 2; }
+    else { lstState.peekTranscript = false; lstState.stepPhase = 3; }
+    rerender(); return true;
+  }
+  if (lstState.stage === 's1' && ['1', '2', '3', '4'].includes(e.key) && lstState.deck[lstState.idx] && !lstState.results[lstState.idx]) {
+    e.preventDefault();
+    const oi = Number(e.key) - 1;
+    const cur = lstState.deck[lstState.idx];
+    const ok = !!(getS1Choices(lstState.idx, cur)[oi] && getS1Choices(lstState.idx, cur)[oi].ok);
+    lstState.results[lstState.idx] = { picked: oi, ok };
+    lstState.stepPhase = 2;
+    saveWordResult(cur.item.wid, ok);
+    if (ok) markEarBlindHit(cur.item.wid); else markEarBlindMiss(cur.item.wid);
+    rerender(); return true;
+  }
+  if (e.key === 'g' || e.key === 'G') {
+    const cur = lstState.deck[lstState.idx];
+    if (cur) { e.preventDefault(); toast(toggleWangluGreen(cur.item.wid) ? '已标绿强化' : '已取消绿色标记'); if (rerender) rerender(); return true; }
   }
   if (e.key === 'ArrowLeft') { e.preventDefault(); advanceIdx(-1, rerender); return true; }
   if (e.key === 'ArrowRight') { e.preventDefault(); advanceIdx(1, rerender); return true; }
@@ -10546,45 +12003,89 @@ exports.handleListeningKey = handleListeningKey;
     },
     "src/views/cet6Listening.js": function (exports, __req) {
 // ============================================================
-// Standalone Section: 六级听力技巧特训 (#/cet6-listening)
-// - Built on 800 genuine high-frequency CET-6 listening words (2016–2024)
-// - Mode 1 (mcq): 400 Micro-CET6 4-choice questions embedding 6 exam skills
-//   (hidden question option for authentic exam scanning, 3-color transcript,
-//    per-option trap breakdown, paraphrase pairs, core word frequency badges)
-// - Mode 2 (rapid): 800 single-sentence rapid-meaning warm-up drills
-// - Standard American Neural Voice (en-US) default, shuffled order, offline cache
+// Standalone Section: 六级听力精听特训 v5.1 (#/cet6-listening)
+// Complete beginner-friendly listening suite:
+// - Stage 0 (s0): 10-word Auditory Snowball (read-aloud -> shuffled blind quiz -> recycle misses)
+// - Stage 1 (s1): 800 ultra-short 6-14 word sentences -> pick Chinese meaning
+// - Stage 2 (s2): 400 short dual-voice M/W dialogues (Andrew + Ava, ZH/EN opts, annotation brush)
+// - Stage 3 (s3): 800 short-sentence blank spelling (first-letter/length hint)
+// - Diag (diag): 5-min 15-question 3-dimension diagnostic test + personalized Rx + history
+// + Ear-Blind Deck (听觉盲区本) + Word->Chunk->Sentence Bridge Playback + Native Neural Rate
 // ============================================================
 const { getState, getWord, toggleFrequent, toggleImportant } = __req("src/core/store.js");
 const { speak, stopSpeech, preloadItems, cacheWordsNeuralAudio, countCachedNeuralTexts } = __req("src/core/speech.js");
 const { esc } = __req("src/core/utils.js");
 const { toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");
-const STATS_KEY = 'vocab_pro_cet6_listen_v1';
+const STATS_KEY = 'vocab_pro_cet6_listen_v2';
+const EARBLIND_KEY = 'vocab_pro_cet6_earblind_v1';
+const DIAG_KEY = 'vocab_pro_cet6_diag_v1';
+
+const MALE_VOICE = 'en-US-AndrewNeural';
+const FEMALE_VOICE = 'en-US-AvaNeural';
+const SPEED_OPTIONS = [
+  { v: 0.7, label: '0.7x（极慢精听）' },
+  { v: 0.75, label: '0.75x（慢速）' },
+  { v: 0.8, label: '0.8x（基础推荐）' },
+  { v: 0.9, label: '0.9x（接近真题）' },
+  { v: 1.0, label: '1.0x（正常美音）' }
+];
+
+const CHUNK_FUNC_WORDS = new Set([
+  'a', 'an', 'the', 'to', 'in', 'at', 'on', 'of', 'for', 'with', 'from', 'about',
+  'be', 'is', 'are', 'was', 'were', 'very', 'so', 'too', 'not', 'no', 'my', 'your',
+  'his', 'her', 'our', 'their', 'this', 'that', 'take', 'make', 'give', 'get',
+  'have', 'keep', 'feel', 'look', 'stay', 'become', 'more', 'most', 'up', 'out',
+  'down', 'off', 'back', 'into', 'over', 'through', 'by', 'as', 'it'
+]);
 
 const c6State = {
   unitId: 'c6l_1',          // 'c6l_1'..'c6l_8' | '__all__'
-  mode: 'mcq',              // 'mcq' (default) | 'rapid'
-  orderMode: 'shuffle',     // 'shuffle' (default) | 'original'
-  scope: 'all',             // 'all' | '10' | '20' | 'wrong'
-  hideQuestion: true,       // Authentic CET-6 exam mode: scan options first!
+  stage: 's1',              // 's0' | 's1' | 's2' | 's3' | 'diag'
+  orderMode: 'shuffle',     // 'shuffle' | 'original'
+  scope: 'all',             // 'all' | '10' | '20' | 'wrong' | 'earblind'
+  optLang: 'zh',            // Stage 2: 'zh' | 'en'
+  hideQuestion: false,
   revealQuestion: false,
-  rate: 1.0,
+  spellHint: true,
+  rate: 0.8,
   autoPlay: true,
+  loopOne: false,
+  peekTranscript: false,
+  stepPhase: 1,             // 1: 盲听 | 2: 看原文跟听 | 3: 关字幕复听
   deck: [],
   deckKey: '',
   idx: 0,
-  choiceMap: {},            // { [deckIdx]: { picked, ok } }
-  rapidOptionsMap: {},      // { [deckIdx]: [{ text, ok }, ...] }
+  choiceMap: {},
+  s1OptionsMap: {},
   playSeq: 0,
   playTimer: null,
   caching: false,
   cacheCtrl: null,
   cacheDone: 0,
   cacheTotal: 0,
-  drawTool: 'off',          // 'off' | 'pen' | 'eraser'
-  drawColor: 'red',         // 'red' | 'blue' | 'yellow'
-  strokes: [],              // [{ tool, color, width, points: [[x,y], ...] }]
-  _ro: null
+  drawTool: 'off',
+  drawColor: 'red',
+  strokes: [],
+  _ro: null,
+  // Stage 0: 10-word Auditory Snowball
+  sbGroup: 0,               // 0..9 | 'random' | 'earblind'
+  sbKey: '',
+  sbPhase: 'learn',         // 'learn' | 'quiz' | 'done'
+  sbItems: [],
+  sbLearnIdx: 0,
+  sbQueue: [],
+  sbCleared: {},
+  sbMissed: {},
+  sbRecycled: 0,
+  sbCurOpts: null,
+  sbFeedback: null,         // { picked, ok, item, graduated?, skipped? }
+  // 5-min 3-dimension Diagnostic Test
+  diagStatus: 'idle',       // 'idle' | 'running' | 'report'
+  diagRate: 0.85,
+  diagItems: [],
+  diagIdx: 0,
+  diagAnswers: []
 };
 
 const DRAW_INKS = {
@@ -10596,11 +12097,373 @@ const DRAW_INKS = {
 function isDarkTheme() {
   return typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
 }
+function getInkSpec(colorKey = c6State.drawColor) { return DRAW_INKS[colorKey] || DRAW_INKS.red; }
+function getTrainData() { return (typeof window !== 'undefined' && window.CET6_LISTEN_TRAIN) || null; }
+function getFreq(wid) { return ((typeof window !== 'undefined' && window.CET6_LISTEN_FREQ) || {})[wid] || 0; }
+function speakerVoice(speaker) { return speaker === 'M' ? MALE_VOICE : FEMALE_VOICE; }
+function reEsc(s) { return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-function getInkSpec(colorKey = c6State.drawColor) {
-  return DRAW_INKS[colorKey] || DRAW_INKS.red;
+function shuffleArray(arr) {
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+  }
+  return out;
 }
 
+// ---------- Persistent Stats, Ear-Blind Deck & Diagnostic History ----------
+function loadStats() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
+    return { s1: parsed.s1 || {}, s2: parsed.s2 || {}, s3: parsed.s3 || {} };
+  } catch (e) { return { s1: {}, s2: {}, s3: {} }; }
+}
+
+function saveResult(stage, key, ok) {
+  if (!key) return;
+  const st = loadStats();
+  if (!st[stage]) st[stage] = {};
+  st[stage][key] = { ok: !!ok, ts: Date.now() };
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(st)); } catch (e) {}
+}
+
+function loadEarBlind() {
+  try {
+    const raw = localStorage.getItem(EARBLIND_KEY);
+    const obj = raw ? JSON.parse(raw) : {};
+    return obj && typeof obj === 'object' ? obj : {};
+  } catch (e) { return {}; }
+}
+
+function saveEarBlind(map) {
+  try { localStorage.setItem(EARBLIND_KEY, JSON.stringify(map || {})); } catch (e) {}
+}
+
+function getEarBlindWids() {
+  const map = loadEarBlind();
+  return Object.entries(map)
+    .sort((a, b) => (b[1].misses - a[1].misses) || (b[1].lastSeen - a[1].lastSeen))
+    .map(([wid]) => wid);
+}
+
+function isEarBlind(wid) {
+  return !!loadEarBlind()[wid];
+}
+
+function markEarBlindMiss(wid) {
+  if (!wid) return;
+  const map = loadEarBlind();
+  const prev = map[wid] || { misses: 0, hits: 0, addedAt: Date.now(), lastSeen: 0 };
+  map[wid] = { misses: prev.misses + 1, hits: 0, addedAt: prev.addedAt, lastSeen: Date.now() };
+  saveEarBlind(map);
+}
+
+function markEarBlindHit(wid) {
+  if (!wid) return false;
+  const map = loadEarBlind();
+  if (!map[wid]) return false;
+  const hits = (map[wid].hits || 0) + 1;
+  if (hits >= 2) {
+    delete map[wid];
+    saveEarBlind(map);
+    return true; // graduated!
+  }
+  map[wid].hits = hits;
+  map[wid].lastSeen = Date.now();
+  saveEarBlind(map);
+  return false;
+}
+
+function toggleEarBlindManual(wid) {
+  if (!wid) return false;
+  const map = loadEarBlind();
+  if (map[wid]) {
+    delete map[wid];
+    saveEarBlind(map);
+    return false;
+  }
+  map[wid] = { misses: 1, hits: 0, addedAt: Date.now(), lastSeen: Date.now() };
+  saveEarBlind(map);
+  return true;
+}
+
+function loadDiagHistory() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+function saveDiagRun(entry) {
+  const hist = loadDiagHistory();
+  hist.unshift(entry);
+  try { localStorage.setItem(DIAG_KEY, JSON.stringify(hist.slice(0, 10))); } catch (e) {}
+}
+
+function getAllStage1Items() {
+  const data = getTrainData();
+  if (!data || !Array.isArray(data.units)) return [];
+  const out = [];
+  data.units.forEach((u) => (u.stage1 || []).forEach((it) => out.push(it)));
+  return out;
+}
+
+function getAllStage2Items() {
+  const data = getTrainData();
+  if (!data || !Array.isArray(data.units)) return [];
+  const out = [];
+  data.units.forEach((u) => (u.stage2 || []).forEach((it) => out.push(it)));
+  return out;
+}
+
+// ---------- Linguistic Bridge Chunk Extractor ----------
+function extractBridgeChunk(rawScript, form, headword) {
+  const script = String(rawScript || '').trim();
+  const tokens = script.split(/\s+/).filter(Boolean);
+  if (tokens.length <= 3) return script;
+  const target = String(form || headword || '').toLowerCase().replace(/[^a-z'-]/g, '');
+  let ti = tokens.findIndex((t) => t.toLowerCase().replace(/[^a-z'-]/g, '') === target);
+  if (ti < 0 && headword) {
+    const hw = headword.toLowerCase();
+    ti = tokens.findIndex((t) => t.toLowerCase().replace(/[^a-z'-]/g, '').startsWith(hw.slice(0, Math.max(3, hw.length - 1))));
+  }
+  if (ti < 0) return tokens.slice(0, Math.min(3, tokens.length)).join(' ');
+
+  let l = ti;
+  let r = ti;
+  const clean = (w) => w.toLowerCase().replace(/[^a-z'-]/g, '');
+  // Expand left if adjacent word is a common collocation/function word
+  if (l > 0 && (CHUNK_FUNC_WORDS.has(clean(tokens[l - 1])) || r - l < 1)) l--;
+  if (l > 0 && CHUNK_FUNC_WORDS.has(clean(tokens[l])) && CHUNK_FUNC_WORDS.has(clean(tokens[l - 1]))) l--;
+  // Expand right to form a natural 2–4 word phrase chunk
+  if (r < tokens.length - 1 && (r - l < 2 || CHUNK_FUNC_WORDS.has(clean(tokens[r + 1])))) r++;
+  while (r - l + 1 > 4) {
+    if (l < ti) l++; else r--;
+  }
+  if (r - l + 1 < 2) {
+    if (r < tokens.length - 1) r++; else if (l > 0) l--;
+  }
+  // Ensure chunk is strictly shorter than full script
+  if (l === 0 && r === tokens.length - 1 && tokens.length > 3) {
+    if (ti > 0) l = Math.max(0, ti - 1);
+    if (r - l + 1 >= tokens.length) r = Math.min(tokens.length - 1, l + 2);
+  }
+  return tokens.slice(l, r + 1).join(' ').replace(/[.,!?;:"'—-]+$/g, '');
+}
+
+// ---------- Text Highlight Helpers ----------
+function highlightForm(rawScript, form, headword) {
+  const text = String(rawScript || '');
+  const target = String(form || headword || '').trim();
+  if (!target) return esc(text);
+  const rx = new RegExp(`\\b${reEsc(target)}\\b`, 'gi');
+  let out = ''; let last = 0; let m;
+  while ((m = rx.exec(text)) !== null) {
+    if (m.index > last) out += esc(text.slice(last, m.index));
+    out += `<mark class="c6-kw">${esc(m[0])}</mark>`;
+    last = rx.lastIndex;
+  }
+  if (last === 0) return esc(text);
+  if (last < text.length) out += esc(text.slice(last));
+  return out;
+}
+
+function blankScript(rawScript, form, headword) {
+  const text = String(rawScript || '');
+  const target = String(form || headword || '').trim();
+  if (!target) return esc(text);
+  const rx = new RegExp(`\\b${reEsc(target)}\\b`, 'gi');
+  let out = ''; let last = 0; let m;
+  while ((m = rx.exec(text)) !== null) {
+    if (m.index > last) out += esc(text.slice(last, m.index));
+    const len = m[0].length;
+    const hint = c6State.spellHint ? `${m[0][0]}${' _'.repeat(Math.max(1, len - 1))}` : '________';
+    out += `<span class="c6-blank-slot" title="${len} 个字母">${esc(hint)}</span>`;
+    last = rx.lastIndex;
+  }
+  if (last === 0) return esc(text);
+  if (last < text.length) out += esc(text.slice(last));
+  return out;
+}
+
+function renderAnnotatedTurn(segRaw, keywords = [], signals = []) {
+  const seg = String(segRaw || '');
+  if (!seg) return '';
+  const patterns = [];
+  (keywords || []).forEach((k) => { const t = String(k || '').trim(); if (t.length >= 2) patterns.push({ term: t, cls: 'c6-kw', prio: 2 }); });
+  (signals || []).forEach((s) => { const t = String(s || '').trim(); if (t.length >= 2) patterns.push({ term: t, cls: 'c6-sig', prio: 1 }); });
+  if (!patterns.length) return esc(seg);
+  const ranges = [];
+  patterns.forEach(({ term, cls, prio }) => {
+    const rx = new RegExp(`\\b${reEsc(term)}\\b`, 'gi');
+    let m; while ((m = rx.exec(seg)) !== null) ranges.push({ start: m.index, end: m.index + m[0].length, cls, prio });
+  });
+  ranges.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start) || b.prio - a.prio);
+  const merged = []; let cursor = 0;
+  for (const r of ranges) { if (r.start >= cursor) { merged.push(r); cursor = r.end; } }
+  if (!merged.length) return esc(seg);
+  let out = ''; let last = 0;
+  for (const r of merged) {
+    if (r.start > last) out += esc(seg.slice(last, r.start));
+    const chunk = esc(seg.slice(r.start, r.end));
+    out += r.cls === 'c6-kw' ? `<mark class="c6-kw">${chunk}</mark>` : `<span class="c6-sig">${chunk}</span>`;
+    last = r.end;
+  }
+  if (last < seg.length) out += esc(seg.slice(last));
+  return out;
+}
+
+// ---------- Audio Playback (Native Prosody + Dual-Voice + Bridge) ----------
+function stopCet6ListeningPlayer() {
+  c6State.playSeq++;
+  if (c6State.playTimer) { clearTimeout(c6State.playTimer); c6State.playTimer = null; }
+  if (c6State._ro) { try { c6State._ro.disconnect(); } catch (e) {} c6State._ro = null; }
+  c6State.strokes = [];
+  c6State.drawTool = 'off';
+  stopSpeech();
+}
+
+function stopAudioOnly() {
+  c6State.playSeq++;
+  if (c6State.playTimer) { clearTimeout(c6State.playTimer); c6State.playTimer = null; }
+  stopSpeech();
+}
+
+function setBridgeBadge(text) {
+  const el = document.getElementById('c6BridgeNow');
+  if (el) el.textContent = text || '';
+}
+
+function scheduleNext(seq, ms, fn) {
+  c6State.playTimer = setTimeout(() => {
+    c6State.playTimer = null;
+    if (seq !== c6State.playSeq) return;
+    fn();
+  }, ms);
+}
+
+function playSingleLine(text, voiceId, rateVal, allowLoop = false) {
+  if (!text) return;
+  stopAudioOnly();
+  setBridgeBadge('');
+  const seq = c6State.playSeq;
+  speak(text, { accent: 'en-US', voiceId: voiceId || FEMALE_VOICE, rate: rateVal }).then(() => {
+    if (seq !== c6State.playSeq) return;
+    if (allowLoop && c6State.loopOne) scheduleNext(seq, 1200, () => playSingleLine(text, voiceId, rateVal, true));
+  });
+}
+
+function playBridgeSequence(item, rateVal = c6State.rate) {
+  if (!item || !item.script) return;
+  stopAudioOnly();
+  const seq = c6State.playSeq;
+  const word = item.form || item.headword;
+  const chunk = extractBridgeChunk(item.script, item.form, item.headword);
+  setBridgeBadge(`桥接播报 ① 单词：${word}`);
+  speak(word, { accent: 'en-US', voiceId: FEMALE_VOICE, rate: rateVal }).then(() => {
+    if (seq !== c6State.playSeq) return;
+    scheduleNext(seq, 450, () => {
+      setBridgeBadge(`桥接播报 ② 语块：${chunk}`);
+      speak(chunk, { accent: 'en-US', voiceId: FEMALE_VOICE, rate: rateVal }).then(() => {
+        if (seq !== c6State.playSeq) return;
+        scheduleNext(seq, 550, () => {
+          setBridgeBadge('桥接播报 ③ 完整短句');
+          speak(item.script, { accent: 'en-US', voiceId: FEMALE_VOICE, rate: rateVal }).then(() => {
+            if (seq === c6State.playSeq) setBridgeBadge('');
+          });
+        });
+      });
+    });
+  });
+}
+
+function playDialogueWithKeywords(item, rateVal = c6State.rate) {
+  if (!item || !Array.isArray(item.turns)) return;
+  const kws = (item.keywords || []).filter(Boolean).slice(0, 2);
+  if (!kws.length) { playDialogueSequence(item, rateVal, true, false); return; }
+  stopAudioOnly();
+  const seq = c6State.playSeq;
+  setBridgeBadge(`先听核心词：${kws.join(' · ')}`);
+  const playNextKw = (i) => {
+    if (seq !== c6State.playSeq) return;
+    if (i >= kws.length) {
+      setBridgeBadge('正在播男女对话…');
+      scheduleNext(seq, 400, () => playDialogueSequence(item, rateVal, true, false));
+      return;
+    }
+    speak(kws[i], { accent: 'en-US', voiceId: FEMALE_VOICE, rate: rateVal }).then(() => {
+      if (seq !== c6State.playSeq) return;
+      scheduleNext(seq, 350, () => playNextKw(i + 1));
+    });
+  };
+  playNextKw(0);
+}
+
+function playDialogueSequence(item, rateVal, includeQuestion = true, allowLoop = true) {
+  if (!item || !Array.isArray(item.turns) || !item.turns.length) return;
+  stopAudioOnly();
+  const seq = c6State.playSeq;
+  const t0 = item.turns[0];
+  const t1 = item.turns[1];
+
+  const afterAll = () => {
+    if (seq !== c6State.playSeq) return;
+    setBridgeBadge('');
+    if (allowLoop && c6State.loopOne) scheduleNext(seq, 1200, () => playDialogueSequence(item, rateVal, includeQuestion, true));
+  };
+
+  const playQuestion = () => {
+    if (seq !== c6State.playSeq) return;
+    if (!includeQuestion || !item.questionEn) { afterAll(); return; }
+    c6State.revealQuestion = true;
+    const qBox = document.getElementById('c6QuestionText');
+    if (qBox) {
+      qBox.textContent = c6State.optLang === 'zh'
+        ? `问题：${item.questionZh}（${item.questionEn}）`
+        : `Question: ${item.questionEn}`;
+      qBox.classList.remove('c6-q-hidden');
+    }
+    const qVoice = (t1 && t1.speaker === 'M') ? FEMALE_VOICE : MALE_VOICE;
+    speak(`Question. ${item.questionEn}`, { accent: 'en-US', voiceId: qVoice, rate: rateVal }).then(afterAll);
+  };
+
+  speak(t0.text, { accent: 'en-US', voiceId: speakerVoice(t0.speaker), rate: rateVal }).then(() => {
+    if (seq !== c6State.playSeq) return;
+    if (!t1) { playQuestion(); return; }
+    scheduleNext(seq, 450, () => {
+      speak(t1.text, { accent: 'en-US', voiceId: speakerVoice(t1.speaker), rate: rateVal }).then(() => {
+        if (seq !== c6State.playSeq) return;
+        if (includeQuestion && item.questionEn) scheduleNext(seq, 600, playQuestion);
+        else afterAll();
+      });
+    });
+  });
+}
+
+function playCurrent(rateOverride = null) {
+  if (c6State.stage === 's0') {
+    const it = c6State.sbPhase === 'learn' ? c6State.sbItems[c6State.sbLearnIdx] : c6State.sbQueue[0];
+    if (it) playSingleLine(it.headword, FEMALE_VOICE, rateOverride != null ? rateOverride : c6State.rate, false);
+    return;
+  }
+  if (c6State.stage === 'diag') {
+    const dq = c6State.diagItems[c6State.diagIdx];
+    if (!dq) return;
+    const r = rateOverride != null ? rateOverride : c6State.diagRate;
+    if (dq.part === 'A') playSingleLine(dq.item.headword, FEMALE_VOICE, r, false);
+    else if (dq.part === 'B') playSingleLine(dq.item.script, FEMALE_VOICE, r, false);
+    else playDialogueSequence(dq.item, r, true, false);
+    return;
+  }
+  const cur = c6State.deck[c6State.idx];
+  if (!cur || !cur.item) return;
+  const r = rateOverride != null ? rateOverride : c6State.rate;
+  if (c6State.stage === 's2') playDialogueSequence(cur.item, r, true, true);
+  else playSingleLine(cur.item.script, FEMALE_VOICE, r, true);
+}
+
+// ---------- Drawing Scratchpad Helpers ----------
 function clearDrawing(resetTool = true) {
   c6State.strokes = [];
   if (resetTool) c6State.drawTool = 'off';
@@ -10625,15 +12488,11 @@ function strokeOnCtx(ctx, st) {
   }
   const pts = st.points;
   ctx.beginPath();
-  if (pts.length === 1) {
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    ctx.lineTo(pts[0][0] + 0.01, pts[0][1] + 0.01);
-  } else {
+  if (pts.length === 1) { ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[0][0] + 0.01, pts[0][1] + 0.01); }
+  else {
     ctx.moveTo(pts[0][0], pts[0][1]);
     for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
-      const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+      ctx.quadraticCurveTo(pts[i][0], pts[i][1], (pts[i][0] + pts[i + 1][0]) * 0.5, (pts[i][1] + pts[i + 1][1]) * 0.5);
     }
     const last = pts[pts.length - 1];
     ctx.lineTo(last[0], last[1]);
@@ -10664,46 +12523,30 @@ function redrawCanvas() {
   if (!canvas) return;
   const sized = sizeCanvasToStage(canvas);
   if (!sized) return;
-  const { ctx, w, h } = sized;
-  ctx.clearRect(0, 0, w, h);
-  for (let i = 0; i < c6State.strokes.length; i++) {
-    strokeOnCtx(ctx, c6State.strokes[i]);
-  }
+  sized.ctx.clearRect(0, 0, sized.w, sized.h);
+  for (let i = 0; i < c6State.strokes.length; i++) strokeOnCtx(sized.ctx, c6State.strokes[i]);
 }
 
 function syncDrawButtons() {
   const has = c6State.strokes.length > 0;
-  const undoBtn = document.getElementById('c6UndoBtn');
-  if (undoBtn) undoBtn.disabled = !has;
-  const clearBtn = document.getElementById('c6ClearBtn');
-  if (clearBtn) clearBtn.disabled = !has;
+  const undoBtn = document.getElementById('c6UndoBtn'); if (undoBtn) undoBtn.disabled = !has;
+  const clearBtn = document.getElementById('c6ClearBtn'); if (clearBtn) clearBtn.disabled = !has;
   const triggerClear = document.getElementById('c6TriggerClearBtn');
   if (triggerClear) triggerClear.hidden = !has || c6State.drawTool !== 'off';
 }
 
 function bindDrawCanvas() {
-  if (c6State._ro) {
-    try { c6State._ro.disconnect(); } catch (e) {}
-    c6State._ro = null;
-  }
+  if (c6State._ro) { try { c6State._ro.disconnect(); } catch (e) {} c6State._ro = null; }
   const stage = document.getElementById('c6DrawStage');
   const canvas = document.getElementById('c6DrawCanvas');
   if (!stage || !canvas) return;
-
   redrawCanvas();
   syncDrawButtons();
-
-  let activeStroke = null;
-  let activePointerId = null;
-
+  let activeStroke = null; let activePointerId = null;
   const getPt = (e) => {
     const r = canvas.getBoundingClientRect();
-    return [
-      Math.round((e.clientX - r.left) * 10) / 10,
-      Math.round((e.clientY - r.top) * 10) / 10
-    ];
+    return [Math.round((e.clientX - r.left) * 10) / 10, Math.round((e.clientY - r.top) * 10) / 10];
   };
-
   canvas.onpointerdown = (e) => {
     if (c6State.drawTool === 'off') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -10717,7 +12560,6 @@ function bindDrawCanvas() {
     const sized = sizeCanvasToStage(canvas);
     if (sized) strokeOnCtx(sized.ctx, activeStroke);
   };
-
   canvas.onpointermove = (e) => {
     if (!activeStroke || e.pointerId !== activePointerId) return;
     e.preventDefault();
@@ -10729,25 +12571,17 @@ function bindDrawCanvas() {
     const sized = sizeCanvasToStage(canvas);
     if (sized) strokeOnCtx(sized.ctx, activeStroke);
   };
-
   const finishStroke = (e) => {
     if (!activeStroke || (e && e.pointerId !== activePointerId)) return;
     try { canvas.releasePointerCapture(activePointerId); } catch (err) {}
     c6State.strokes.push(activeStroke);
-    activeStroke = null;
-    activePointerId = null;
-    redrawCanvas();
-    syncDrawButtons();
+    activeStroke = null; activePointerId = null;
+    redrawCanvas(); syncDrawButtons();
   };
-
   canvas.onpointerup = finishStroke;
   canvas.onpointercancel = finishStroke;
-
   if (typeof ResizeObserver !== 'undefined') {
-    c6State._ro = new ResizeObserver(() => {
-      if (!document.getElementById('c6DrawCanvas')) return;
-      redrawCanvas();
-    });
+    c6State._ro = new ResizeObserver(() => { if (document.getElementById('c6DrawCanvas')) redrawCanvas(); });
     c6State._ro.observe(stage);
   }
 }
@@ -10756,8 +12590,8 @@ function renderDrawTrigger() {
   const isDrawing = c6State.drawTool !== 'off';
   const hasStrokes = c6State.strokes.length > 0;
   return `
-    <button class="btn btn-sm ${isDrawing ? 'btn-primary' : 'btn-soft'} c6-draw-trigger" type="button" data-action="c6-draw-toggle" title="临时划线笔 (快捷键 P)">
-      ${uiIcon('edit', 13)} ${isDrawing ? '退出划线' : '划线笔'}
+    <button class="btn btn-xs ${isDrawing ? 'btn-primary' : 'btn-soft'} c6-draw-trigger" type="button" data-action="c6-draw-toggle" title="临时划线笔 (P)">
+      ${uiIcon('edit', 12)} ${isDrawing ? '退出划线' : '划线笔'}
     </button>
     <button class="btn btn-xs c6-clear-inline" id="c6TriggerClearBtn" type="button" data-action="c6-draw-clear" ${hasStrokes && !isDrawing ? '' : 'hidden'}>
       ${uiIcon('eraser', 12)} 一键擦除
@@ -10789,296 +12623,522 @@ function renderDrawBar() {
   `;
 }
 
-function getTrainData() {
-  return (typeof window !== 'undefined' && window.CET6_LISTEN_TRAIN) || null;
-}
+// ---------- Stage 0: 10-Word Auditory Snowball Helpers ----------
+function initSnowball(forceGroup = null, customItems = null) {
+  if (forceGroup !== null) c6State.sbGroup = forceGroup;
+  const data = getTrainData();
+  if (!data || !Array.isArray(data.units)) return;
 
-function getFreq(wid) {
-  const m = (typeof window !== 'undefined' && window.CET6_LISTEN_FREQ) || {};
-  return m[wid] || 0;
-}
-
-function loadStats() {
-  try {
-    const raw = localStorage.getItem(STATS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return {
-      mcq: parsed.mcq || {},
-      rapid: parsed.rapid || {}
-    };
-  } catch (e) {
-    return { mcq: {}, rapid: {} };
-  }
-}
-
-function saveResult(mode, key, ok) {
-  if (!key) return;
-  const st = loadStats();
-  if (!st[mode]) st[mode] = {};
-  st[mode][key] = { ok: !!ok, ts: Date.now() };
-  try { localStorage.setItem(STATS_KEY, JSON.stringify(st)); } catch (e) {}
-}
-
-function shuffleArray(arr) {
-  const out = arr.slice();
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
-  }
-  return out;
-}
-
-function reEsc(s) {
-  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function highlightRapidScript(rawScript, headword) {
-  const text = String(rawScript || '');
-  const hw = String(headword || '').trim();
-  if (!hw) return esc(text);
-  const stem = hw.length >= 5 && /[ey]$/i.test(hw) ? hw.slice(0, -1) : hw;
-  const rx = new RegExp(`\\b${reEsc(stem)}[a-zA-Z]*\\b`, 'gi');
-  let out = '';
-  let last = 0;
-  let m;
-  while ((m = rx.exec(text)) !== null) {
-    if (m.index > last) out += esc(text.slice(last, m.index));
-    out += `<mark class="c6-kw">${esc(m[0])}</mark>`;
-    last = rx.lastIndex;
-  }
-  if (last === 0) return esc(text);
-  if (last < text.length) out += esc(text.slice(last));
-  return out;
-}
-
-/**
- * Safely renders 3-color CET-6 annotated transcript:
- * - soft green span (.c6-ev) around `evidence`
- * - yellow pill (.c6-kw) around target `keywords`
- * - royal blue underline (.c6-sig) around logic `signals`
- * Always parses on RAW strings and escapes every text chunk via esc().
- */
-function renderAnnotatedSegment(segRaw, keywords = [], signals = []) {
-  const seg = String(segRaw || '');
-  if (!seg) return '';
-  const patterns = [];
-  (keywords || []).forEach((k) => {
-    const t = String(k || '').trim();
-    if (t.length >= 2) patterns.push({ term: t, cls: 'c6-kw', prio: 2 });
-  });
-  (signals || []).forEach((s) => {
-    const t = String(s || '').trim();
-    if (t.length >= 2) patterns.push({ term: t, cls: 'c6-sig', prio: 1 });
-  });
-  if (!patterns.length) return esc(seg);
-
-  // Build non-overlapping ranges sorted by start, longer/higher priority first
-  const ranges = [];
-  patterns.forEach(({ term, cls, prio }) => {
-    const rx = new RegExp(`\\b${reEsc(term)}\\b`, 'gi');
-    let m;
-    while ((m = rx.exec(seg)) !== null) {
-      ranges.push({ start: m.index, end: m.index + m[0].length, cls, prio });
-    }
-  });
-  ranges.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start) || b.prio - a.prio);
-
-  const merged = [];
-  let cursor = 0;
-  for (const r of ranges) {
-    if (r.start >= cursor) {
-      merged.push(r);
-      cursor = r.end;
+  let items = [];
+  if (Array.isArray(customItems) && customItems.length) {
+    items = customItems.slice(0, 10);
+  } else if (c6State.sbGroup === 'earblind') {
+    const ebWids = getEarBlindWids();
+    const byWid = new Map(getAllStage1Items().map((it) => [it.wid, it]));
+    items = ebWids.map((id) => byWid.get(id)).filter(Boolean).slice(0, 10);
+  } else {
+    const unitPool = c6State.unitId === '__all__'
+      ? getAllStage1Items()
+      : ((data.units.find((u) => u.id === c6State.unitId) || {}).stage1 || []);
+    if (c6State.sbGroup === 'random' || c6State.unitId === '__all__') {
+      items = shuffleArray(unitPool).slice(0, 10);
+    } else {
+      const g = Math.max(0, Math.min(9, Number(c6State.sbGroup) || 0));
+      items = unitPool.slice(g * 10, g * 10 + 10);
     }
   }
-  if (!merged.length) return esc(seg);
 
-  let out = '';
-  let last = 0;
-  for (const r of merged) {
-    if (r.start > last) out += esc(seg.slice(last, r.start));
-    const chunk = esc(seg.slice(r.start, r.end));
-    out += r.cls === 'c6-kw' ? `<mark class="c6-kw">${chunk}</mark>` : `<span class="c6-sig">${chunk}</span>`;
-    last = r.end;
+  c6State.sbKey = `${c6State.unitId}|${c6State.sbGroup}`;
+  c6State.sbItems = items;
+  c6State.sbLearnIdx = 0;
+  c6State.sbPhase = 'learn';
+  c6State.sbQueue = [];
+  c6State.sbCleared = {};
+  c6State.sbMissed = {};
+  c6State.sbRecycled = 0;
+  c6State.sbCurOpts = null;
+  c6State.sbFeedback = null;
+}
+
+function startSnowballQuiz() {
+  c6State.sbPhase = 'quiz';
+  c6State.sbQueue = shuffleArray(c6State.sbItems.slice());
+  c6State.sbCleared = {};
+  c6State.sbMissed = {};
+  c6State.sbRecycled = 0;
+  c6State.sbFeedback = null;
+  buildSnowballOpts();
+}
+
+function buildSnowballOpts() {
+  const head = c6State.sbQueue[0];
+  if (!head) { c6State.sbCurOpts = null; return; }
+  c6State.sbCurOpts = shuffleArray([
+    { text: head.meaningZh, ok: true },
+    ...(head.distractorsZh || []).slice(0, 3).map((t) => ({ text: t, ok: false }))
+  ]);
+}
+
+function answerSnowball(oi, skipped = false) {
+  if (c6State.sbFeedback || !c6State.sbQueue.length) return;
+  const item = c6State.sbQueue[0];
+  const opts = c6State.sbCurOpts || [];
+  const ok = !skipped && !!(opts[oi] && opts[oi].ok);
+  let graduated = false;
+  if (ok) {
+    graduated = markEarBlindHit(item.wid);
+    saveResult('s1', item.wid, true);
+  } else {
+    markEarBlindMiss(item.wid);
+    saveResult('s1', item.wid, false);
+    c6State.sbMissed[item.wid] = true;
   }
-  if (last < seg.length) out += esc(seg.slice(last));
-  return out;
+  c6State.sbFeedback = { picked: oi, ok, item, graduated, skipped };
+  if (!ok) playSingleLine(item.headword, FEMALE_VOICE, c6State.rate, false);
 }
 
-function renderAnnotatedTranscript(item) {
-  const script = String((item && item.script) || '');
-  const ev = String((item && item.evidence) || '').trim();
-  const kws = item.keywords || [];
-  const sigs = item.signals || [];
-  if (!ev) return renderAnnotatedSegment(script, kws, sigs);
-  const idx = script.toLowerCase().indexOf(ev.toLowerCase());
-  if (idx < 0) return renderAnnotatedSegment(script, kws, sigs);
-  const before = script.slice(0, idx);
-  const mid = script.slice(idx, idx + ev.length);
-  const after = script.slice(idx + ev.length);
-  return `${renderAnnotatedSegment(before, kws, sigs)}<span class="c6-ev">${renderAnnotatedSegment(mid, kws, sigs)}</span>${renderAnnotatedSegment(after, kws, sigs)}`;
-}
-function stopCet6ListeningPlayer() {
-  c6State.playSeq++;
-  if (c6State.playTimer) {
-    clearTimeout(c6State.playTimer);
-    c6State.playTimer = null;
+function advanceSnowballFeedback() {
+  const fb = c6State.sbFeedback;
+  if (!fb) return;
+  const item = c6State.sbQueue.shift();
+  if (fb.ok) {
+    c6State.sbCleared[item.wid] = true;
+  } else {
+    // Recycle 2-3 positions later so learner hears & conquers it again!
+    const insertAt = Math.min(c6State.sbQueue.length, Math.max(1, 2));
+    c6State.sbQueue.splice(insertAt, 0, item);
+    c6State.sbRecycled++;
   }
-  if (c6State._ro) {
-    try { c6State._ro.disconnect(); } catch (e) {}
-    c6State._ro = null;
+  c6State.sbFeedback = null;
+  if (!c6State.sbQueue.length) {
+    c6State.sbPhase = 'done';
+    c6State.sbCurOpts = null;
+  } else {
+    buildSnowballOpts();
+    if (c6State.autoPlay) playSingleLine(c6State.sbQueue[0].headword, FEMALE_VOICE, c6State.rate, false);
   }
-  c6State.strokes = [];
-  c6State.drawTool = 'off';
-  stopSpeech();
 }
 
-function playMcqFull(item) {
-  if (!item) return;
-  stopCet6ListeningPlayer();
-  const seq = c6State.playSeq;
-  speak(item.script, { accent: 'en-US', rate: c6State.rate }).then(() => {
-    if (seq !== c6State.playSeq) return;
-    c6State.playTimer = setTimeout(() => {
-      c6State.playTimer = null;
-      if (seq !== c6State.playSeq) return;
-      c6State.revealQuestion = true;
-      const qBox = document.getElementById('c6QuestionText');
-      if (qBox) {
-        qBox.textContent = `Question: ${item.question}`;
-        qBox.classList.remove('c6-q-hidden');
-      }
-      speak(`Question. ${item.question}`, { accent: 'en-US', rate: c6State.rate });
-    }, 650);
-  });
+// ---------- 5-Min Diagnostic Test Helpers ----------
+function startDiagnostic() {
+  const s1All = shuffleArray(getAllStage1Items());
+  const s2All = shuffleArray(getAllStage2Items());
+  const partA = s1All.slice(0, 5).map((item) => ({
+    part: 'A',
+    item,
+    opts: shuffleArray([{ text: item.meaningZh, ok: true }, ...(item.distractorsZh || []).slice(0, 3).map((t) => ({ text: t, ok: false }))])
+  }));
+  const partB = s1All.slice(5, 10).map((item) => ({
+    part: 'B',
+    item,
+    opts: shuffleArray([{ text: item.meaningZh, ok: true }, ...(item.distractorsZh || []).slice(0, 3).map((t) => ({ text: t, ok: false }))])
+  }));
+  const partC = s2All.slice(0, 5).map((item) => ({
+    part: 'C',
+    item,
+    opts: (item.optionsZh || []).map((t, oi) => ({ text: t.replace(/^[A-D]\.\s*/, ''), ok: oi === item.answer }))
+  }));
+  c6State.diagItems = [...partA, ...partB, ...partC];
+  c6State.diagIdx = 0;
+  c6State.diagAnswers = [];
+  c6State.diagStatus = 'running';
 }
 
-function playTextOnly(text) {
-  if (!text) return;
-  stopCet6ListeningPlayer();
-  speak(text, { accent: 'en-US', rate: c6State.rate });
+function submitDiagAnswer(oi, skipped = false) {
+  const q = c6State.diagItems[c6State.diagIdx];
+  if (!q) return;
+  const ok = !skipped && !!(q.opts[oi] && q.opts[oi].ok);
+  const wids = q.part === 'C' ? (q.item.targetWids || []) : [q.item.wid];
+  if (!ok) wids.forEach((wid) => markEarBlindMiss(wid));
+  c6State.diagAnswers.push({ part: q.part, ok, wids, picked: skipped ? -1 : oi });
+  stopAudioOnly();
+  if (c6State.diagIdx < c6State.diagItems.length - 1) {
+    c6State.diagIdx++;
+  } else {
+    const scoreA = c6State.diagAnswers.filter((a) => a.part === 'A' && a.ok).length;
+    const scoreB = c6State.diagAnswers.filter((a) => a.part === 'B' && a.ok).length;
+    const scoreC = c6State.diagAnswers.filter((a) => a.part === 'C' && a.ok).length;
+    const missedWids = [];
+    c6State.diagAnswers.filter((a) => !a.ok).forEach((a) => a.wids.forEach((w) => { if (!missedWids.includes(w)) missedWids.push(w); }));
+    saveDiagRun({
+      ts: Date.now(),
+      rate: c6State.diagRate,
+      scoreA, scoreB, scoreC,
+      total: scoreA + scoreB + scoreC,
+      missedWids
+    });
+    c6State.diagStatus = 'report';
+  }
 }
 
+// ---------- Standard Deck Helpers ----------
 function getPool() {
   const data = getTrainData();
   if (!data || !Array.isArray(data.units)) return [];
-  const srcUnits = c6State.unitId === '__all__'
-    ? data.units
-    : data.units.filter((u) => u.id === c6State.unitId);
+  const srcUnits = c6State.unitId === '__all__' ? data.units : data.units.filter((u) => u.id === c6State.unitId);
   const out = [];
   srcUnits.forEach((u) => {
-    const arr = c6State.mode === 'rapid' ? (u.rapid || []) : (u.mcq || []);
+    const arr = c6State.stage === 's2' ? (u.stage2 || []) : (u.stage1 || []);
     arr.forEach((item) => out.push({ unitId: u.id, unitShort: u.shortTitle || u.title, item }));
   });
   return out;
 }
 
 function buildDeck(forceReshuffle = false) {
-  const key = `${c6State.unitId}|${c6State.mode}|${c6State.orderMode}|${c6State.scope}`;
-  if (!forceReshuffle && c6State.deckKey === key && c6State.deck.length) {
-    return c6State.deck;
-  }
+  const key = `${c6State.unitId}|${c6State.stage}|${c6State.orderMode}|${c6State.scope}`;
+  if (!forceReshuffle && c6State.deckKey === key && c6State.deck.length) return c6State.deck;
 
   let pool = getPool();
   const st = loadStats();
-  if (c6State.scope === 'wrong') {
+  if (c6State.scope === 'earblind') {
+    const ebSet = new Set(getEarBlindWids());
+    pool = c6State.stage === 's2'
+      ? pool.filter(({ item }) => (item.targetWids || []).some((w) => ebSet.has(w)))
+      : getAllStage1Items().filter((it) => ebSet.has(it.wid)).map((item) => ({ unitId: '__eb__', unitShort: '听觉盲区', item }));
+  } else if (c6State.scope === 'wrong') {
     pool = pool.filter(({ item }) => {
-      const k = c6State.mode === 'rapid' ? item.wid : item.id;
-      const rec = st[c6State.mode] && st[c6State.mode][k];
+      const k = c6State.stage === 's2' ? item.id : item.wid;
+      const rec = st[c6State.stage] && st[c6State.stage][k];
       return rec && rec.ok === false;
     });
   }
-  if (c6State.orderMode === 'shuffle' || c6State.scope === '10' || c6State.scope === '20') {
-    pool = shuffleArray(pool);
-  }
-  if (c6State.scope === '10' || c6State.scope === '20') {
-    pool = pool.slice(0, Number(c6State.scope));
-  }
+  if (c6State.orderMode === 'shuffle' || c6State.scope === '10' || c6State.scope === '20') pool = shuffleArray(pool);
+  if (c6State.scope === '10' || c6State.scope === '20') pool = pool.slice(0, Number(c6State.scope));
 
   c6State.deck = pool;
   c6State.deckKey = key;
   c6State.idx = 0;
   c6State.revealQuestion = false;
+  c6State.peekTranscript = false;
+  c6State.stepPhase = 1;
   c6State.choiceMap = {};
-  c6State.rapidOptionsMap = {};
+  c6State.s1OptionsMap = {};
   c6State.strokes = [];
   c6State.drawTool = 'off';
   return pool;
 }
 
-function getRapidOptions(idx, item) {
-  if (!c6State.rapidOptionsMap[idx]) {
-    const opts = [
+function getS1Options(idx, item) {
+  if (!c6State.s1OptionsMap[idx]) {
+    c6State.s1OptionsMap[idx] = shuffleArray([
       { text: item.meaningZh, ok: true },
       ...(item.distractorsZh || []).slice(0, 3).map((t) => ({ text: t, ok: false }))
-    ];
-    c6State.rapidOptionsMap[idx] = shuffleArray(opts);
+    ]);
   }
-  return c6State.rapidOptionsMap[idx];
+  return c6State.s1OptionsMap[idx];
 }
 
-function collectCurrentDeckAudioTexts() {
-  const texts = [];
+function collectCurrentDeckAudioItems() {
+  const items = [];
   c6State.deck.forEach(({ item }) => {
-    if (c6State.mode === 'rapid') {
-      if (item.script) texts.push(item.script);
-    } else {
-      if (item.script) texts.push(item.script);
-      if (item.question) texts.push(`Question. ${item.question}`);
+    if (c6State.stage === 's2') {
+      (item.turns || []).forEach((t) => { if (t && t.text) items.push({ text: t.text, voiceId: speakerVoice(t.speaker) }); });
+      if (item.questionEn) {
+        const lastSpk = item.turns && item.turns[1] ? item.turns[1].speaker : 'W';
+        items.push({ text: `Question. ${item.questionEn}`, voiceId: lastSpk === 'M' ? FEMALE_VOICE : MALE_VOICE });
+      }
+    } else if (item.script) {
+      items.push({ text: item.script, voiceId: FEMALE_VOICE });
     }
   });
-  return texts;
+  return items;
 }
 
 function refreshCacheStatusAsync() {
   const el = document.getElementById('c6CacheStat');
   if (!el) return;
-  const texts = collectCurrentDeckAudioTexts();
-  if (!texts.length) {
-    el.textContent = '当前筛选无音频';
-    el.className = 'tag';
-    return;
-  }
+  const items = collectCurrentDeckAudioItems();
+  if (!items.length) { el.textContent = '当前筛选无音频'; el.className = 'tag'; return; }
   const key = c6State.deckKey;
-  countCachedNeuralTexts(texts, { accent: 'en-US' }).then((res) => {
+  countCachedNeuralTexts(items, { accent: 'en-US', rate: c6State.rate }).then((res) => {
     if (c6State.deckKey !== key) return;
     const node = document.getElementById('c6CacheStat');
     if (!node) return;
-    if (res.cached >= res.total && res.total > 0) {
-      node.textContent = `已全部离线缓存 ${res.cached}/${res.total} 条`;
-      node.className = 'tag tag-green';
-    } else if (res.cached > 0) {
-      node.textContent = `已缓存 ${res.cached}/${res.total} 条`;
-      node.className = 'tag tag-blue';
-    } else {
-      node.textContent = `尚未离线缓存 (0/${res.total} 条)`;
-      node.className = 'tag';
-    }
+    if (res.cached >= res.total && res.total > 0) { node.textContent = `已全部离线缓存 ${res.cached}/${res.total} 条`; node.className = 'tag tag-green'; }
+    else if (res.cached > 0) { node.textContent = `已缓存 ${res.cached}/${res.total} 条`; node.className = 'tag tag-blue'; }
+    else { node.textContent = `尚未离线缓存 (0/${res.total} 条)`; node.className = 'tag'; }
   }).catch(() => {});
 }
 
-function renderMcqCard(entry, idx, total) {
+// ---------- Shared UI Blocks ----------
+function renderStepsGuide(answered) {
+  const p = answered ? Math.max(2, c6State.stepPhase) : c6State.stepPhase;
+  const cls = (n) => (p === n ? 'active' : (p > n ? 'done' : ''));
+  return `
+    <div class="c6-steps-bar" aria-label="三遍精听步骤">
+      <span class="c6-step ${cls(1)}">① ${c6State.rate}x 先听一遍</span>
+      <span class="c6-step-arr">→</span>
+      <span class="c6-step ${cls(2)}">② 看原文跟听</span>
+      <span class="c6-step-arr">→</span>
+      <span class="c6-step ${cls(3)}">③ 关字幕复听</span>
+    </div>
+  `;
+}
+
+function renderIntensiveHero(isDialogue, allowDraw = true) {
+  return `
+    <div class="ctx-audio-hero">
+      <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play">
+        ${uiIcon('volume', 16)} ${isDialogue ? '播放男女对话 (R)' : '播放短句 (R)'}
+      </button>
+      <button class="btn btn-sm btn-soft" type="button" data-action="c6-play-bridge" title="词→语块→短句三级桥接播放 (快捷键 B)">
+        ${uiIcon('layers', 13)} ${isDialogue ? '词→对话 (B)' : '词→块→句 (B)'}
+      </button>
+      <button class="btn btn-sm" type="button" data-action="c6-play-slow" title="0.7x 极慢语速再听一遍 (快捷键 S)">
+        0.7x 慢听 (S)
+      </button>
+      <button class="btn btn-sm ${c6State.peekTranscript ? 'btn-primary' : ''}" type="button" data-action="c6-toggle-peek" title="看原文跟听 / 关字幕复听 (快捷键 H)">
+        ${uiIcon(c6State.peekTranscript ? 'eye-off' : 'eye', 14)} ${c6State.peekTranscript ? '关字幕复听' : '看原文跟听'}
+      </button>
+      <button class="btn btn-sm ${c6State.loopOne ? 'btn-primary' : ''}" type="button" data-action="c6-toggle-loop">
+        ${uiIcon('repeat', 13)} ${c6State.loopOne ? '循环中' : '单句循环'}
+      </button>
+      ${allowDraw ? renderDrawTrigger() : ''}
+    </div>
+    <div id="c6BridgeNow" class="c6-bridge-badge" aria-live="polite"></div>
+  `;
+}
+
+function renderWordActions(wid) {
+  const appState = getState();
+  const w = getWord(wid);
+  if (!w) return '';
+  const freq = getFreq(wid);
+  const inFreq = !!appState.frequent.words[wid];
+  const inImp = !!appState.important.words[wid];
+  const inEb = isEarBlind(wid);
+  return `
+    <span class="c6-word-pill">
+      <button class="c6-wp-main" type="button" data-action="word-detail" data-wid="${esc(wid)}">
+        <strong>${esc(w.headword)}</strong>
+        ${freq ? `<span class="c6-freq">真题${freq}套</span>` : ''}
+      </button>
+      <button class="c6-wp-btn ${inEb ? 'on-blue' : ''}" type="button" data-action="c6-toggle-earblind" data-wid="${esc(wid)}" title="${inEb ? '移出听觉盲区本' : '加入听觉盲区本（耳朵不熟）'}">耳</button>
+      <button class="c6-wp-btn ${inFreq ? 'on-red' : ''}" type="button" data-action="c6-toggle-freq" data-wid="${esc(wid)}" title="${inFreq ? '移出常错本' : '加入常错本'}">错</button>
+      <button class="c6-wp-btn ${inImp ? 'on-amber' : ''}" type="button" data-action="c6-toggle-imp" data-wid="${esc(wid)}" title="${inImp ? '移出重要本' : '加入重要本'}">${inImp ? '★' : '☆'}</button>
+    </span>
+  `;
+}
+
+function renderPeekSentence(item) {
+  if (!c6State.peekTranscript) return '';
+  const chunk = extractBridgeChunk(item.script, item.form, item.headword);
+  return `
+    <div class="c6-peek-box">
+      <div class="ctx-script-head">
+        <span class="muted small" style="font-weight:700">原文对照（跟着声音默读，听熟后点「关字幕复听」）</span>
+        <button class="btn btn-xs" type="button" data-action="c6-toggle-peek">关字幕</button>
+      </div>
+      <div class="ctx-script-en">${highlightForm(item.script, item.form, item.headword)}</div>
+      <div class="ctx-script-zh">${esc(item.zh)}</div>
+      <div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>
+    </div>
+  `;
+}
+
+function renderPeekDialogue(item) {
+  if (!c6State.peekTranscript) return '';
+  return `
+    <div class="c6-peek-box">
+      <div class="ctx-script-head">
+        <span class="muted small" style="font-weight:700">双人对话原文对照（点每句喇叭可单独精听）</span>
+        <button class="btn btn-xs" type="button" data-action="c6-toggle-peek">关字幕</button>
+      </div>
+      <div class="c6-turns-list">
+        ${(item.turns || []).map((t, ti) => `
+          <div class="c6-turn-row ${ti === item.evidenceTurn ? 'is-ev' : ''}">
+            <button class="c6-spk-btn ${t.speaker === 'M' ? 'spk-m' : 'spk-w'}" type="button" data-action="c6-play-turn" data-ti="${ti}">
+              ${t.speaker === 'M' ? '男' : '女'} ${uiIcon('volume', 11)}
+            </button>
+            <div class="c6-turn-body">
+              <div class="ctx-script-en">${renderAnnotatedTurn(t.text, item.keywords, item.signals)}</div>
+              <div class="ctx-script-zh">${esc(t.zh)}</div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ---------- Stage 0 Renderer: 10-Word Auditory Snowball ----------
+function renderSnowballView() {
+  const ebCount = getEarBlindWids().length;
+  const expectedKey = `${c6State.unitId}|${c6State.sbGroup}`;
+  if (c6State.sbKey !== expectedKey || (!c6State.sbItems.length && c6State.sbGroup !== 'earblind')) {
+    initSnowball(c6State.sbGroup);
+  }
+  const groupBar = `
+    <div class="c6-sb-groups">
+      ${c6State.unitId !== '__all__' ? Array.from({ length: 10 }, (_, g) => `
+        <button class="chip chip-sm ${c6State.sbGroup === g ? 'chip-active' : ''}" type="button" data-action="c6-sb-group" data-group="${g}">第${g + 1}组 (${g * 10 + 1}–${g * 10 + 10})</button>
+      `).join('') : ''}
+      <button class="chip chip-sm ${c6State.sbGroup === 'random' ? 'chip-active' : ''}" type="button" data-action="c6-sb-group" data-group="random">随机10词</button>
+      <button class="chip chip-sm ${c6State.sbGroup === 'earblind' ? 'chip-active' : ''}" type="button" data-action="c6-sb-group" data-group="earblind">${uiIcon('headphones', 12)} 听觉盲区专练 (${ebCount})</button>
+    </div>
+  `;
+
+  if (!c6State.sbItems.length) {
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="empty-state" style="padding:32px 16px">
+          <div style="font-size:15.5px;font-weight:720;color:var(--text)">${c6State.sbGroup === 'earblind' ? '听觉盲区本目前是空的' : '该组暂无单词'}</div>
+          <div class="muted small">平时在滚雪球、短句辨词、诊断测试中听错或手动点「耳」的词都会自动收进来。</div>
+          <button class="btn btn-sm btn-primary" type="button" data-action="c6-sb-group" data-group="0" style="margin-top:8px">开始第 1 组 10 词</button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (c6State.sbPhase === 'learn') {
+    const it = c6State.sbItems[c6State.sbLearnIdx] || c6State.sbItems[0];
+    const w = getWord(it.wid);
+    const inEb = isEarBlind(it.wid);
+    const pct = Math.round(((c6State.sbLearnIdx + 1) / c6State.sbItems.length) * 100);
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="ctx-paper-top">
+          <span class="tag tag-blue">Step 1/2 熟音跟读 · ${c6State.sbLearnIdx + 1} / ${c6State.sbItems.length}</span>
+          <button class="btn btn-xs btn-soft" type="button" data-action="c6-sb-start-quiz">跳过跟读，直接盲听闯关 →</button>
+        </div>
+        <div class="progress" style="margin:8px 0 12px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+        <div class="c6-sb-hero">
+          <div class="c6-sb-word">${esc(it.headword)}</div>
+          ${w && w.phonetic ? `<div class="c6-sb-ipa">${esc(w.phonetic)}</div>` : ''}
+          <div class="c6-sb-mean">${esc(it.meaningZh)}</div>
+          <div class="c6-sb-guide">听标准美音，盯着重音<strong>大声跟读 2 遍</strong>，让嘴巴记住这个声音</div>
+        </div>
+
+        <div class="ctx-audio-hero" style="justify-content:center">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play">${uiIcon('volume', 16)} 听单词 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm btn-soft" type="button" data-action="c6-play-bridge">${uiIcon('layers', 13)} 词→块→句 (B)</button>
+          <button class="btn btn-sm ${inEb ? 'btn-primary' : ''}" type="button" data-action="c6-toggle-earblind" data-wid="${esc(it.wid)}">${inEb ? '已在听觉盲区' : '耳朵不熟'}</button>
+        </div>
+        <div id="c6BridgeNow" class="c6-bridge-badge" aria-live="polite"></div>
+
+        <div class="detail-block tip-callout">
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 发音与听音提示</div>
+          <div class="ctx-para-text">${esc(it.tip)}</div>
+        </div>
+
+        <div class="btn-row" style="margin-top:14px;justify-content:space-between">
+          <button class="btn btn-sm" type="button" data-action="c6-sb-learn-prev" ${c6State.sbLearnIdx <= 0 ? 'disabled' : ''}>← 上一词</button>
+          <button class="btn btn-primary" type="button" data-action="c6-sb-learn-next">
+            ${c6State.sbLearnIdx < c6State.sbItems.length - 1 ? '跟读熟了，下一个 → (Enter)' : '开始 10 词盲听闯关 → (Enter)'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  if (c6State.sbPhase === 'quiz') {
+    const it = c6State.sbQueue[0];
+    const w = getWord(it.wid);
+    const clearedCnt = Object.keys(c6State.sbCleared).length;
+    const total = c6State.sbItems.length;
+    const opts = c6State.sbCurOpts || [];
+    const fb = c6State.sbFeedback;
+    const pct = Math.round((clearedCnt / Math.max(1, total)) * 100);
+    return `
+      <div class="ctx-paper">
+        ${groupBar}
+        <div class="ctx-paper-top">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="tag tag-green">Step 2/2 盲听通关</span>
+            <span class="tag tag-blue">已攻克 ${clearedCnt} / ${total}</span>
+            <span class="tag">待测 ${c6State.sbQueue.length} 词</span>
+          </div>
+          <button class="btn btn-xs" type="button" data-action="c6-sb-back-learn">回 Step 1 重读</button>
+        </div>
+        <div class="progress" style="margin:8px 0 12px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+        <div class="ctx-audio-hero">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play">${uiIcon('volume', 16)} 盲听单词 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm btn-soft" type="button" data-action="c6-sb-hint-sentence">听短句提示 (B)</button>
+          ${!fb ? `<button class="btn btn-sm" type="button" data-action="c6-sb-skip">没听出，看词重听</button>` : ''}
+        </div>
+        <div id="c6BridgeNow" class="c6-bridge-badge" aria-live="polite"></div>
+
+        <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
+          ${opts.map((opt, oi) => {
+            let cls = 'c6-opt';
+            if (fb) {
+              if (opt.ok) cls += ' ok';
+              else if (oi === fb.picked && !fb.ok) cls += ' bad';
+              else cls += ' dim';
+            }
+            return `<button class="${cls}" type="button" data-action="c6-sb-pick" data-oi="${oi}" ${fb ? 'disabled' : ''}><span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span></button>`;
+          }).join('')}
+        </div>
+
+        ${fb ? `
+          <div class="ctx-verdict ${fb.ok ? 'ok' : 'bad'}">
+            ${fb.ok
+              ? `${uiIcon('check', 16)} 盲听秒对！<strong>${esc(fb.item.headword)}</strong>${w && w.phonetic ? ` <span class="muted small">${esc(w.phonetic)}</span>` : ''} = ${esc(fb.item.meaningZh)}${fb.graduated ? ' · <span class="tag tag-green">已从听觉盲区毕业</span>' : ''}`
+              : `${uiIcon('x', 16)} 没听出：<strong>${esc(fb.item.headword)}</strong>${w && w.phonetic ? ` <span class="muted small">${esc(w.phonetic)}</span>` : ''} = ${esc(fb.item.meaningZh)} · 已放回队列稍后复测，并记入「听觉盲区本」`}
+          </div>
+          <div class="c6-transcript-card">
+            <div class="ctx-script-en">${highlightForm(fb.item.script, fb.item.form, fb.item.headword)}</div>
+            <div class="ctx-script-zh">${esc(fb.item.zh)}</div>
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <button class="btn btn-primary" type="button" data-action="c6-sb-fb-next">继续下一词 → (Enter)</button>
+            <button class="btn btn-sm" type="button" data-action="c6-play-bridge">${uiIcon('layers', 13)} 词→块→句巩固</button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  const missedWids = Object.keys(c6State.sbMissed);
+  const firstTryOk = c6State.sbItems.length - missedWids.length;
+  return `
+    <div class="ctx-paper">
+      ${groupBar}
+      <div class="c6-sb-hero">
+        <div style="font-size:22px;font-weight:800;color:var(--green-text)">${uiIcon('award', 22)} 本组 ${c6State.sbItems.length} 词听觉通关！</div>
+        <div class="muted" style="margin-top:8px">一次听对 <b>${firstTryOk} / ${c6State.sbItems.length}</b> · 滚雪球复测 <b>${c6State.sbRecycled}</b> 次</div>
+        ${missedWids.length ? `
+          <div class="c6-word-chips" style="justify-content:center;margin-top:14px">
+            <span class="muted small">已记入「听觉盲区本」：</span>
+            ${missedWids.map(renderWordActions).join('')}
+          </div>
+        ` : '<div class="tag tag-green" style="margin-top:12px">全部一次盲听秒过！太棒了</div>'}
+      </div>
+      <div class="btn-row" style="justify-content:center">
+        ${typeof c6State.sbGroup === 'number' && c6State.sbGroup < 9 ? `<button class="btn btn-primary" type="button" data-action="c6-sb-group" data-group="${c6State.sbGroup + 1}">进入下一组（第 ${c6State.sbGroup + 2} 组）→</button>` : ''}
+        <button class="btn btn-soft" type="button" data-action="c6-sb-to-s1">去「短句辨词」实战这些词</button>
+        <button class="btn" type="button" data-action="c6-sb-start-quiz">再来一轮盲听</button>
+      </div>
+    </div>
+  `;
+}
+
+// ---------- Stage 1 / 2 / 3 Cards ----------
+function renderStage1Card(entry, idx, total) {
   const item = entry.item;
+  const opts = getS1Options(idx, item);
   const pickedInfo = c6State.choiceMap[idx];
   const answered = !!pickedInfo;
-  const appState = getState();
-  const showQ = answered || !c6State.hideQuestion || c6State.revealQuestion;
+  const freq = getFreq(item.wid);
+  const chunk = extractBridgeChunk(item.script, item.form, item.headword);
   const doneCount = Object.keys(c6State.choiceMap).length;
   const rightCount = Object.values(c6State.choiceMap).filter((x) => x && x.ok).length;
   const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
   const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
-  const allDone = doneCount >= total;
 
   return `
     <div class="ctx-paper">
       <div class="ctx-paper-top">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-          <span class="tag tag-blue">第 ${idx + 1} / ${total} 题</span>
-          <span class="tag tag-amber">${esc(item.type || '短文')}</span>
+          <span class="tag tag-blue">第 1 关 · ${idx + 1} / ${total}</span>
+          ${freq ? `<span class="tag tag-amber">真题 ${freq} 套</span>` : ''}
           <span class="tag ${c6State.orderMode === 'shuffle' ? 'tag-green' : ''}">${c6State.orderMode === 'shuffle' ? '乱序' : '顺序'}</span>
-          ${c6State.unitId === '__all__' ? `<span class="tag">${esc(entry.unitShort)}</span>` : ''}
         </div>
         <div class="ctx-mini-nav">
           <button class="btn btn-xs" type="button" data-action="c6-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
@@ -11087,30 +13147,128 @@ function renderMcqCard(entry, idx, total) {
       </div>
 
       <div class="lst-sess-meta muted small">
-        本轮已答 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 先扫选项抓差异词，再播音频选答案'}
+        本轮已判 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 听不清点「词→块→句」或「看原文跟听」'}
       </div>
-      <div class="progress" style="margin:6px 0 14px"><div class="progress-bar" style="width:${pct}%"></div></div>
+      <div class="progress" style="margin:6px 0 10px"><div class="progress-bar" style="width:${pct}%"></div></div>
 
-      <div class="ctx-audio-hero">
-        <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play-full">
-          ${uiIcon('volume', 16)} 播放正文 + 问题 (R)
-        </button>
-        <button class="btn btn-sm" type="button" data-action="c6-play-script">只播正文</button>
-        <button class="btn btn-sm" type="button" data-action="c6-play-q">只播问题</button>
-        ${renderDrawTrigger()}
+      ${renderStepsGuide(answered)}
+      ${renderIntensiveHero(false, true)}
+      ${renderDrawBar()}
+      ${renderPeekSentence(item)}
+
+      <div class="c6-draw-stage ${c6State.drawTool !== 'off' ? 'is-drawing' : ''}" id="c6DrawStage">
+        <div class="c6-target-banner">
+          目标高频词：${answered ? `<strong>${esc(item.headword)}</strong>` : '<span class="muted">先听句子，选出它的中文意思（不会可直接看原文）</span>'}
+        </div>
+        <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
+          ${opts.map((opt, oi) => {
+            let cls = 'c6-opt';
+            if (answered) {
+              if (opt.ok) cls += ' ok';
+              else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
+              else cls += ' dim';
+            }
+            return `<button class="${cls}" type="button" data-action="c6-pick-s1" data-oi="${oi}" ${answered ? 'disabled' : ''}><span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span></button>`;
+          }).join('')}
+        </div>
+
+        ${answered ? `
+          <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
+            ${pickedInfo.ok
+              ? `${uiIcon('check', 16)} 辨义正确！<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`
+              : `${uiIcon('x', 16)} 正确意思：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)} · 已加入「听觉盲区本」`}
+          </div>
+          <div class="c6-transcript-card">
+            <div class="ctx-script-head">
+              <span class="muted small" style="font-weight:700">原句精听</span>
+              <div class="btn-row tight">
+                <button class="btn btn-xs btn-soft" type="button" data-action="c6-play-bridge">${uiIcon('layers', 12)} 词→块→句</button>
+                <button class="btn btn-xs" type="button" data-action="c6-play-slow">0.7x 慢听</button>
+              </div>
+            </div>
+            <div class="ctx-script-en">${highlightForm(item.script, item.form, item.headword)}</div>
+            <div class="ctx-script-zh">${esc(item.zh)}</div>
+            <div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>
+          </div>
+        ` : ''}
+        <canvas id="c6DrawCanvas" class="c6-draw-canvas ${c6State.drawTool !== 'off' ? 'active' : ''} ${c6State.drawTool === 'eraser' ? 'eraser' : ''}" aria-hidden="true"></canvas>
+      </div>
+
+      ${answered ? `
+        <div class="detail-block tip-callout">
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 听音提示</div>
+          <div class="ctx-para-text">${esc(item.tip)}</div>
+        </div>
+        <div class="c6-word-chips">${renderWordActions(item.wid)}</div>
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn btn-primary" type="button" data-action="c6-next">${idx < total - 1 ? '下一句 →' : '再来一轮'}</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听确认</button>
+        </div>
+      ` : ''}
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 播放 · <code>B</code> 词→块→句 · <code>S</code> 0.7x慢听 · <code>H</code> 看/关原文 · <code>P</code> 划线笔</p>
+    </div>
+  `;
+}
+
+function renderStage2Card(entry, idx, total) {
+  const item = entry.item;
+  const pickedInfo = c6State.choiceMap[idx];
+  const answered = !!pickedInfo;
+  const showQ = answered || !c6State.hideQuestion || c6State.revealQuestion;
+  const doneCount = Object.keys(c6State.choiceMap).length;
+  const rightCount = Object.values(c6State.choiceMap).filter((x) => x && x.ok).length;
+  const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
+  const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
+  const options = c6State.optLang === 'en' ? (item.optionsEn || []) : (item.optionsZh || []);
+  const t0 = (item.turns && item.turns[0]) || { speaker: 'M', text: '' };
+  const t1 = (item.turns && item.turns[1]) || { speaker: 'W', text: '' };
+
+  return `
+    <div class="ctx-paper">
+      <div class="ctx-paper-top">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="tag tag-blue">第 2 关 · ${idx + 1} / ${total}</span>
+          <span class="tag tag-amber">${esc(item.scene || '生活')}</span>
+          <span class="tag">${esc(item.skill || '转折听后面')}</span>
+        </div>
+        <div class="ctx-mini-nav">
+          <button class="btn btn-xs" type="button" data-action="c6-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
+          <button class="btn btn-xs" type="button" data-action="c6-next" ${idx >= total - 1 ? 'disabled' : ''}>下一题 ${uiIcon('chevron-right', 13)}</button>
+        </div>
+      </div>
+
+      <div class="lst-sess-meta muted small">
+        本轮已答 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 真实男女双声（Andrew / Ava），点「词→对话」先熟词再听对话'}
+      </div>
+      <div class="progress" style="margin:6px 0 10px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+      ${renderStepsGuide(answered)}
+      ${renderIntensiveHero(true, true)}
+
+      <div class="c6-turn-quick-row">
+        <button class="btn btn-xs" type="button" data-action="c6-play-turn" data-ti="0">${uiIcon('volume', 11)} 第 1 句（${t0.speaker === 'M' ? '男声' : '女声'}）</button>
+        <button class="btn btn-xs" type="button" data-action="c6-play-turn" data-ti="1">${uiIcon('volume', 11)} 第 2 句（${t1.speaker === 'M' ? '男声' : '女声'}）</button>
+        <button class="btn btn-xs" type="button" data-action="c6-play-q">${uiIcon('volume', 11)} 只播问题</button>
+        <div class="seg seg-xs" style="margin-left:auto" aria-label="选项语言">
+          <button class="seg-btn ${c6State.optLang === 'zh' ? 'active' : ''}" type="button" data-action="c6-opt-lang" data-lang="zh">中文选项</button>
+          <button class="seg-btn ${c6State.optLang === 'en' ? 'active' : ''}" type="button" data-action="c6-opt-lang" data-lang="en">英文选项</button>
+        </div>
       </div>
 
       ${renderDrawBar()}
+      ${renderPeekDialogue(item)}
 
       <div class="c6-draw-stage ${c6State.drawTool !== 'off' ? 'is-drawing' : ''}" id="c6DrawStage">
         <button type="button" id="c6QuestionText" class="c6-question-box ${showQ ? '' : 'c6-q-hidden'}" data-action="c6-reveal-q">
           ${showQ
-            ? `Question: ${esc(item.question)}`
-            : `${uiIcon('eye', 14)} 仿考场隐藏题干：先快速扫下方 A–D 选项抓焦点，播完录音自动读出问题（点击可提前查看）`}
+            ? (c6State.optLang === 'zh'
+              ? `问题：${esc(item.questionZh)} <span class="muted small" style="font-weight:500">(${esc(item.questionEn)})</span>`
+              : `Question: ${esc(item.questionEn)}`)
+            : `${uiIcon('eye', 14)} 已隐藏题干：先扫选项，播完自动读问题（点击提前查看）`}
         </button>
 
         <div class="c6-options" role="group" aria-label="四个选项">
-          ${(item.options || []).map((opt, oi) => {
+          ${options.map((opt, oi) => {
             let cls = 'c6-opt';
             if (answered) {
               if (oi === item.answer) cls += ' ok';
@@ -11118,9 +13276,9 @@ function renderMcqCard(entry, idx, total) {
               else cls += ' dim';
             }
             return `
-              <button class="${cls}" type="button" data-action="c6-pick-mcq" data-oi="${oi}" ${answered ? 'disabled' : ''}>
+              <button class="${cls}" type="button" data-action="c6-pick-s2" data-oi="${oi}" ${answered ? 'disabled' : ''}>
                 <span>${esc(opt)}</span>
-                ${answered && oi === item.answer ? `<span class="c6-opt-badge ok">✓ 正确答案</span>` : ''}
+                ${answered && oi === item.answer ? `<span class="c6-opt-badge ok">✓ 正确</span>` : ''}
                 ${answered && oi === pickedInfo.picked && !pickedInfo.ok ? `<span class="c6-opt-badge bad">✗ 你的选择</span>` : ''}
               </button>
             `;
@@ -11130,286 +13288,423 @@ function renderMcqCard(entry, idx, total) {
         ${answered ? `
           <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
             ${pickedInfo.ok
-              ? `${uiIcon('check', 16)} 回答正确！本题核心技巧：`
-              : `${uiIcon('x', 16)} 答错了，正确答案是 <strong>${['A', 'B', 'C', 'D'][item.answer]}</strong>。本题技巧：`}
-            <span class="c6-skill-row">
-              ${(item.skills || []).map((s) => `<span class="c6-skill-tag">${esc(s)}</span>`).join('')}
-            </span>
+              ? `${uiIcon('check', 16)} 回答正确！本题技巧：<span class="c6-skill-tag">${esc(item.skill)}</span>`
+              : `${uiIcon('x', 16)} 正确答案是 <strong>${['A', 'B', 'C', 'D'][item.answer]}</strong>。本题技巧：<span class="c6-skill-tag">${esc(item.skill)}</span>`}
           </div>
-
           <div class="c6-transcript-card">
             <div class="ctx-script-head">
-              <span class="muted small" style="font-weight:700">听力原文三色精讲</span>
-              <span class="c6-legend">
-                <span><i class="dot-kw"></i>核心词</span>
-                <span><i class="dot-sig"></i>信号词</span>
-                <span><i class="dot-ev"></i>答案依据句</span>
-              </span>
+              <span class="muted small" style="font-weight:700">双声对话精讲（点「男/女」单句复听）</span>
+              <span class="c6-legend"><span><i class="dot-kw"></i>核心词</span><span><i class="dot-sig"></i>信号词</span><span><i class="dot-ev"></i>答案句</span></span>
             </div>
-            <div class="ctx-script-en">${renderAnnotatedTranscript(item)}</div>
-            <div class="ctx-script-zh">${esc(item.zh)}</div>
+            <div class="c6-turns-list">
+              ${(item.turns || []).map((t, ti) => `
+                <div class="c6-turn-row ${ti === item.evidenceTurn ? 'is-ev' : ''}">
+                  <button class="c6-spk-btn ${t.speaker === 'M' ? 'spk-m' : 'spk-w'}" type="button" data-action="c6-play-turn" data-ti="${ti}">
+                    ${t.speaker === 'M' ? '男' : '女'} ${uiIcon('volume', 11)}
+                  </button>
+                  <div class="c6-turn-body">
+                    <div class="ctx-script-en">${renderAnnotatedTurn(t.text, item.keywords, item.signals)}</div>
+                    <div class="ctx-script-zh">${esc(t.zh)}</div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
           </div>
         ` : ''}
-
-        <canvas id="c6DrawCanvas" class="c6-draw-canvas ${c6State.drawTool !== 'off' ? 'active' : ''} ${c6State.drawTool === 'eraser' ? 'eraser' : ''}" aria-hidden="true"></canvas>
-      </div>
-
-      ${answered ? `
-        <div class="c6-traps-box">
-          <div class="c6-correct-note">
-            <strong>${uiIcon('check-circle', 14)} 同义替换与正解思路：</strong>${esc(item.explain.correct)}
-          </div>
-          <div class="c6-trap-list">
-            ${(item.explain.traps || []).map((t) => `<div class="c6-trap-item">${esc(t)}</div>`).join('')}
-          </div>
-        </div>
-
-        <div class="c6-word-chips">
-          <span class="muted small" style="font-weight:660">本题高频词：</span>
-          ${(item.targetWids || []).map((wid) => {
-            const w = getWord(wid);
-            if (!w) return '';
-            const freq = getFreq(wid);
-            const inFreq = !!appState.frequent.words[wid];
-            const inImp = !!appState.important.words[wid];
-            return `
-              <span class="c6-word-pill">
-                <button class="c6-wp-main" type="button" data-action="word-detail" data-wid="${esc(wid)}">
-                  <strong>${esc(w.headword)}</strong>
-                  ${freq ? `<span class="c6-freq">真题${freq}套</span>` : ''}
-                </button>
-                <button class="c6-wp-btn ${inFreq ? 'on-red' : ''}" type="button" data-action="c6-toggle-freq" data-wid="${esc(wid)}" title="${inFreq ? '移出常错本' : '加入常错本'}">错</button>
-                <button class="c6-wp-btn ${inImp ? 'on-amber' : ''}" type="button" data-action="c6-toggle-imp" data-wid="${esc(wid)}" title="${inImp ? '移出重要本' : '加入重要本'}">${inImp ? '★' : '☆'}</button>
-              </span>
-            `;
-          }).join('')}
-        </div>
-
-        <div class="btn-row" style="margin-top:14px">
-          <button class="btn btn-primary" type="button" data-action="c6-next">${idx < total - 1 ? '下一题 →' : '再来一轮乱序'}</button>
-          <button class="btn btn-sm" type="button" data-action="c6-play-full">${uiIcon('volume', 13)} 重听完整录音</button>
-        </div>
-      ` : ''}
-
-      ${allDone ? `
-        <div class="ctx-summary-bar">
-          <div>
-            <strong>本轮完成：${rightCount} / ${total}（正确率 ${acc}%）</strong>
-            <div class="muted small">错题已自动收录进本板块「仅练错题」，可重新洗牌再练一遍巩固技巧。</div>
-          </div>
-          <button class="btn btn-sm btn-primary" type="button" data-action="c6-reshuffle">${uiIcon('refresh', 13)} 重新洗牌再练</button>
-        </div>
-      ` : ''}
-      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>P</code> 划线笔 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一题 · <code>← / →</code> 切题</p>
-    </div>
-  `;
-}
-
-function renderRapidCard(entry, idx, total) {
-  const item = entry.item;
-  const opts = getRapidOptions(idx, item);
-  const pickedInfo = c6State.choiceMap[idx];
-  const answered = !!pickedInfo;
-  const appState = getState();
-  const freq = getFreq(item.wid);
-  const inFreq = !!appState.frequent.words[item.wid];
-  const inImp = !!appState.important.words[item.wid];
-  const doneCount = Object.keys(c6State.choiceMap).length;
-  const rightCount = Object.values(c6State.choiceMap).filter((x) => x && x.ok).length;
-  const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
-  const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
-
-  return `
-    <div class="ctx-paper">
-      <div class="ctx-paper-top">
-        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-          <span class="tag tag-blue">第 ${idx + 1} / ${total} 词</span>
-          ${freq ? `<span class="tag tag-amber">真题 ${freq} 套</span>` : ''}
-          <span class="tag ${c6State.orderMode === 'shuffle' ? 'tag-green' : ''}">${c6State.orderMode === 'shuffle' ? '乱序' : '顺序'}</span>
-        </div>
-        <div class="ctx-mini-nav">
-          <button class="btn btn-xs" type="button" data-action="c6-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一词</button>
-          <button class="btn btn-xs" type="button" data-action="c6-next" ${idx >= total - 1 ? 'disabled' : ''}>下一词 ${uiIcon('chevron-right', 13)}</button>
-        </div>
-      </div>
-
-      <div class="lst-sess-meta muted small">
-        本轮已判 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 听一句美音，3 秒秒选目标词意思（不考拼写）'}
-      </div>
-      <div class="progress" style="margin:6px 0 14px"><div class="progress-bar" style="width:${pct}%"></div></div>
-
-      <div class="ctx-audio-hero">
-        <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play-script">
-          ${uiIcon('volume', 16)} 播放美音例句 (R)
-        </button>
-        <span class="muted small">目标词：${answered ? `<strong style="color:var(--text)">${esc(item.headword)}</strong>` : '盲听识别中…'}</span>
-        ${renderDrawTrigger()}
-      </div>
-
-      ${renderDrawBar()}
-
-      <div class="c6-draw-stage ${c6State.drawTool !== 'off' ? 'is-drawing' : ''}" id="c6DrawStage">
-        <div class="c6-options c6-options-grid" role="group" aria-label="四个中文释义">
-          ${opts.map((opt, oi) => {
-            let cls = 'c6-opt';
-            if (answered) {
-              if (opt.ok) cls += ' ok';
-              else if (oi === pickedInfo.picked && !pickedInfo.ok) cls += ' bad';
-              else cls += ' dim';
-            }
-            return `
-              <button class="${cls}" type="button" data-action="c6-pick-rapid" data-oi="${oi}" ${answered ? 'disabled' : ''}>
-                <span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span>
-              </button>
-            `;
-          }).join('')}
-        </div>
-
-        ${answered ? `
-          <div class="ctx-verdict ${pickedInfo.ok ? 'ok' : 'bad'}">
-            ${pickedInfo.ok
-              ? `${uiIcon('check', 16)} 秒判正确：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`
-              : `${uiIcon('x', 16)} 正确意思：<strong>${esc(item.headword)}</strong> = ${esc(item.meaningZh)}`}
-          </div>
-
-          <div class="ctx-script-box">
-            <div class="ctx-script-head">
-              <span class="muted small" style="font-weight:660">原句语境</span>
-              <button class="btn btn-xs btn-soft" type="button" data-action="c6-play-script">${uiIcon('volume', 13)} 重播</button>
-            </div>
-            <div class="ctx-script-en">${highlightRapidScript(item.script, item.headword)}</div>
-            <div class="ctx-script-zh">${esc(item.zh)}</div>
-          </div>
-        ` : ''}
-
         <canvas id="c6DrawCanvas" class="c6-draw-canvas ${c6State.drawTool !== 'off' ? 'active' : ''} ${c6State.drawTool === 'eraser' ? 'eraser' : ''}" aria-hidden="true"></canvas>
       </div>
 
       ${answered ? `
         <div class="detail-block tip-callout">
-          <div class="detail-label">${uiIcon('lightbulb', 14)} 听音技巧提示</div>
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 解题思路（小白直觉版）</div>
           <div class="ctx-para-text">${esc(item.tip)}</div>
         </div>
-
+        <div class="c6-word-chips"><span class="muted small" style="font-weight:660">本题高频词：</span>${(item.targetWids || []).map(renderWordActions).join('')}</div>
         <div class="btn-row" style="margin-top:12px">
-          <button class="btn btn-primary" type="button" data-action="c6-next">${idx < total - 1 ? '下一词 →' : '再来一轮'}</button>
-          <button class="btn btn-sm ${inFreq ? 'btn-danger' : ''}" type="button" data-action="c6-toggle-freq" data-wid="${esc(item.wid)}">${inFreq ? '已在常错本' : '加入常错本'}</button>
-          <button class="btn btn-sm star-btn ${inImp ? 'on' : ''}" type="button" data-action="c6-toggle-imp" data-wid="${esc(item.wid)}">${uiIcon(inImp ? 'star-fill' : 'star', 13)} ${inImp ? '已标星' : '重要本'}</button>
-          <button class="btn btn-sm" type="button" data-action="word-detail" data-wid="${esc(item.wid)}">${uiIcon('book', 13)} 详情</button>
+          <button class="btn btn-primary" type="button" data-action="c6-next">${idx < total - 1 ? '下一题 →' : '再来一轮'}</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听整段</button>
         </div>
       ` : ''}
-      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 重播 · <code>P</code> 划线笔 · <code>1–4</code> 选 A–D · <code>Enter</code> 下一词</p>
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 播放 · <code>B</code> 词→对话 · <code>S</code> 0.7x慢听 · <code>H</code> 看/关原文 · <code>P</code> 划线笔</p>
     </div>
   `;
 }
-function renderCet6Listening(params = {}) {
-  const data = getTrainData();
-  if (!data || !Array.isArray(data.units) || !data.units.length) {
+
+function renderStage3Card(entry, idx, total) {
+  const item = entry.item;
+  const res = c6State.choiceMap[idx];
+  const answered = !!res;
+  const freq = getFreq(item.wid);
+  const chunk = extractBridgeChunk(item.script, item.form, item.headword);
+  const doneCount = Object.keys(c6State.choiceMap).length;
+  const rightCount = Object.values(c6State.choiceMap).filter((x) => x && x.ok).length;
+  const acc = doneCount ? Math.round((rightCount / doneCount) * 100) : 0;
+  const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
+  const formLen = (item.form || item.headword || '').length;
+
+  return `
+    <div class="ctx-paper">
+      <div class="ctx-paper-top">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+          <span class="tag tag-blue">第 3 关 · ${idx + 1} / ${total}</span>
+          ${freq ? `<span class="tag tag-amber">真题 ${freq} 套</span>` : ''}
+          <span class="tag">${formLen} 个字母</span>
+        </div>
+        <div class="ctx-mini-nav">
+          <button class="btn btn-xs" type="button" data-action="c6-prev" ${idx <= 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一题</button>
+          <button class="btn btn-xs" type="button" data-action="c6-next" ${idx >= total - 1 ? 'disabled' : ''}>下一题 ${uiIcon('chevron-right', 13)}</button>
+        </div>
+      </div>
+
+      <div class="lst-sess-meta muted small">
+        本轮已填 <b>${doneCount}</b> / ${total}${doneCount ? ` · 正确 <b>${rightCount}</b> · 正确率 <b>${acc}%</b>` : ' · 听短句把空缺高频词填出来，拼写原形或句中变形都算对'}
+      </div>
+      <div class="progress" style="margin:6px 0 10px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+      ${renderStepsGuide(answered)}
+      ${renderIntensiveHero(false, false)}
+      ${renderPeekSentence(item)}
+
+      <div class="c6-spell-box">
+        <div class="c6-spell-sentence">${answered ? highlightForm(item.script, item.form, item.headword) : blankScript(item.script, item.form, item.headword)}</div>
+        <div class="ctx-script-zh" style="margin-top:8px">中文意思：${esc(item.zh)}</div>
+        ${answered ? `<div class="c6-chunk-chip">${uiIcon('layers', 12)} 核心语块：<strong>${esc(chunk)}</strong></div>` : ''}
+      </div>
+
+      ${!answered ? `
+        <div class="c6-spell-input-row">
+          <input id="c6SpellInput" class="input ctx-input" type="text" placeholder="${c6State.spellHint ? `输入空缺单词（首字母 ${esc((item.form || item.headword)[0])}，${formLen} 字母）` : '听声音输入空缺单词…'}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+          <button class="btn btn-primary" type="button" data-action="c6-check-spell">检查</button>
+          <button class="btn btn-sm" type="button" data-action="c6-giveup-spell">看答案</button>
+        </div>
+      ` : `
+        <div class="ctx-verdict ${res.ok ? 'ok' : 'bad'}">
+          ${res.ok
+            ? `${uiIcon('check', 16)} 拼写正确！<strong>${esc(item.form)}</strong>（原形：${esc(item.headword)} · ${esc(item.meaningZh)}）`
+            : `${uiIcon('x', 16)} 正确答案：<strong>${esc(item.form)}</strong>（原形：${esc(item.headword)} · ${esc(item.meaningZh)}）${res.input ? ` · 你填了：<code>${esc(res.input)}</code>` : ''} · 已记入听觉盲区本`}
+        </div>
+        <div class="detail-block tip-callout">
+          <div class="detail-label">${uiIcon('lightbulb', 14)} 听音提示</div>
+          <div class="ctx-para-text">${esc(item.tip)}</div>
+        </div>
+        <div class="c6-word-chips">${renderWordActions(item.wid)}</div>
+        <div class="btn-row" style="margin-top:12px">
+          <button class="btn btn-primary" type="button" data-action="c6-next">${idx < total - 1 ? '下一题 →' : '再来一轮'}</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听确认</button>
+        </div>
+      `}
+      <p class="muted small center" style="margin:14px 0 0">快捷键：<code>R</code> 播放 · <code>B</code> 词→块→句 · <code>S</code> 0.7x慢听 · <code>H</code> 看/关原文 · <code>Enter</code> 提交/下一题</p>
+    </div>
+  `;
+}
+
+// ---------- 5-Min Diagnostic Test View ----------
+function renderDiagnosticView() {
+  const hist = loadDiagHistory();
+  const ebCount = getEarBlindWids().length;
+
+  if (c6State.diagStatus === 'running') {
+    const q = c6State.diagItems[c6State.diagIdx];
+    const partLabel = q.part === 'A' ? 'Part A · 单音辨词' : (q.part === 'B' ? 'Part B · 短句语流' : 'Part C · 对话抓点');
+    const pct = Math.round(((c6State.diagIdx + 1) / c6State.diagItems.length) * 100);
     return `
-      <div class="page-head"><h1>${uiIcon('headphones', 22)} 六级听力技巧特训</h1></div>
-      <div class="card empty-state">未检测到 <code>data/cet6_listening_data.js</code> 题库数据，请刷新页面重试。</div>
+      <div class="ctx-paper">
+        <div class="ctx-paper-top">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            <span class="tag tag-blue">诊断测试 ${c6State.diagIdx + 1} / 15</span>
+            <span class="tag tag-amber">${partLabel}</span>
+            <span class="tag">${c6State.diagRate}x</span>
+          </div>
+          <button class="btn btn-xs" type="button" data-action="c6-diag-reset">退出诊断</button>
+        </div>
+        <div class="progress" style="margin:8px 0 14px"><div class="progress-bar" style="width:${pct}%"></div></div>
+
+        <div class="ctx-audio-hero">
+          <button class="btn btn-primary ctx-play-hero" type="button" data-action="c6-play">${uiIcon('volume', 16)} 播放题目 (R)</button>
+          <button class="btn btn-sm" type="button" data-action="c6-play-slow">0.7x 慢听 (S)</button>
+          <button class="btn btn-sm" type="button" data-action="c6-diag-skip">听不懂，跳过</button>
+        </div>
+
+        ${q.part === 'C' ? `<div class="c6-question-box">问题：${esc(q.item.questionZh)} <span class="muted small" style="font-weight:500">(${esc(q.item.questionEn)})</span></div>` : `<div class="c6-target-banner">${q.part === 'A' ? '听单个单词，选出中文意思（盲测无文字提示）：' : '听极短句，选出目标高频词的中文意思：'}</div>`}
+
+        <div class="c6-options ${q.part === 'C' ? '' : 'c6-options-grid'}" role="group" aria-label="四个选项">
+          ${q.opts.map((opt, oi) => `
+            <button class="c6-opt" type="button" data-action="c6-diag-pick" data-oi="${oi}">
+              <span>${['A', 'B', 'C', 'D'][oi]}. ${esc(opt.text)}</span>
+            </button>
+          `).join('')}
+        </div>
+        <p class="muted small center" style="margin:14px 0 0">做完 15 题自动生成三维能力报告与专属训练建议，快捷键 <code>R</code> 播放 · <code>1–4</code> 作答</p>
+      </div>
     `;
   }
 
-  if (params.unit && data.units.some((u) => u.id === params.unit)) {
-    c6State.unitId = params.unit;
-  }
-  if (params.mode === 'rapid' || params.mode === 'mcq') {
-    c6State.mode = params.mode;
+  if (c6State.diagStatus === 'report' && hist.length) {
+    const latest = hist[0];
+    const meterCls = (s) => (s >= 4 ? 'ok' : (s >= 2 ? 'warn' : 'bad'));
+    let rxTitle = '';
+    let rxBody = '';
+    let rxStage = 's1';
+    let rxLabel = '立即去练「短句辨词 + 词→块→句」';
+    if (latest.scoreA <= 2) {
+      rxTitle = '当前最大卡点：单音听觉词库薄弱（耳朵还不认识声音）';
+      rxBody = '建议每天先花 8 分钟做「⓪ 10词滚雪球」，大声跟读建立“声音→中文”直连，再进短句。';
+      rxStage = 's0';
+      rxLabel = '立即去练「⓪ 10词滚雪球」';
+    } else if (latest.scoreB <= 2 && latest.scoreB <= latest.scoreC) {
+      rxTitle = '当前最大卡点：词进句子后的连读/语流断层';
+      rxBody = '单个词已经能听出一部分，但放到语流里容易糊掉。建议用「① 短句辨词」多点「词→块→句 (B)」，把单词和连读短语一起记住！';
+      rxStage = 's1';
+      rxLabel = '立即去练「① 短句桥接精听」';
+    } else if (latest.scoreC <= 2) {
+      rxTitle = '当前最大卡点：对话抓关键信息与转折信号偏弱';
+      rxBody = '单词和短句已有基础，建议进入「② 男女慢速对话」，打开中文选项，专注听清转折词（but / actually / no）后面的答案句。';
+      rxStage = 's2';
+      rxLabel = '立即去练「② 男女慢速对话」';
+    } else {
+      rxTitle = '基础非常扎实！可以稳步提速向真题靠拢';
+      rxBody = '三维表现都很均衡，建议尝试把语速升到 0.9x–1.0x，并在第 2 关切换「英文选项」或挑战「③ 听短句拼写」。';
+      rxStage = 's2';
+      rxLabel = '去第 2 关挑战「英文选项」';
+    }
+    return `
+      <div class="ctx-paper">
+        <div class="ctx-paper-top">
+          <h3 style="margin:0;display:flex;align-items:center;gap:6px">${uiIcon('activity', 18)} 本次 5 分钟诊断报告（${latest.rate}x）</h3>
+          <span class="tag tag-blue">总分 ${latest.total} / 15</span>
+        </div>
+
+        <div class="c6-diag-grid">
+          ${[
+            { t: 'A. 单音辨词力', s: latest.scoreA, sub: '听觉词库' },
+            { t: 'B. 短句语流力', s: latest.scoreB, sub: '连读与反应' },
+            { t: 'C. 对话抓点力', s: latest.scoreC, sub: '转折与抗干扰' }
+          ].map((d) => `
+            <div class="c6-diag-dim">
+              <div class="c6-diag-dim-title">${d.t}</div>
+              <div class="muted small">${d.sub}</div>
+              <div class="c6-diag-score">${d.s} / 5</div>
+              <div class="c6-diag-meter"><div class="c6-diag-fill ${meterCls(d.s)}" style="width:${d.s * 20}%"></div></div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="c6-diag-rx">
+          <div style="font-weight:760;font-size:14.5px;margin-bottom:4px">${rxTitle}</div>
+          <div style="font-size:13.5px;line-height:1.6">${rxBody}</div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" type="button" data-action="c6-stage" data-stage="${rxStage}">${rxLabel}</button>
+          ${ebCount ? `<button class="btn btn-soft" type="button" data-action="c6-open-earblind">复训听觉盲区本（${ebCount} 词）</button>` : ''}
+          <button class="btn" type="button" data-action="c6-diag-start">重新测一次</button>
+        </div>
+
+        ${renderDiagHistory(hist)}
+      </div>
+    `;
   }
 
-  const deck = buildDeck(false);
+  return `
+    <div class="ctx-paper">
+      <h2 style="margin:0 0 6px;display:flex;align-items:center;gap:7px">${uiIcon('activity', 19)} 5 分钟听力分项诊断测试</h2>
+      <p class="muted" style="margin:0 0 14px">15 道随机题目，一次拆清你到底是「<strong>耳朵不认识单词</strong>」「<strong>连读语流切不开</strong>」还是「<strong>对话抓不住重点</strong>」。测完自动给出专属训练处方，错词全部收录进听觉盲区本。</p>
+      <div class="c6-diag-grid">
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">A. 单音辨词（5题）</div><div class="muted small">听单个美音词选中文，检测“听觉词库”是否建立。</div></div>
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">B. 短句语流（5题）</div><div class="muted small">听 8–12 词极短句抓核心词，检测连读与反应速度。</div></div>
+        <div class="c6-diag-dim"><div class="c6-diag-dim-title">C. 对话抓点（5题）</div><div class="muted small">听男女双声慢速短对话，检测逻辑信号与抗干扰力。</div></div>
+      </div>
+      <div class="ctx-studio-controls" style="margin-bottom:14px">
+        <label class="muted small">测试语速
+          <select class="input input-sm" id="c6DiagRateSel">
+            <option value="0.8" ${c6State.diagRate === 0.8 ? 'selected' : ''}>0.8x（基础入门）</option>
+            <option value="0.85" ${c6State.diagRate === 0.85 ? 'selected' : ''}>0.85x（推荐基准）</option>
+            <option value="0.9" ${c6State.diagRate === 0.9 ? 'selected' : ''}>0.9x（接近真题）</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="button" data-action="c6-diag-start">${uiIcon('play', 14)} 开始 5 分钟诊断测试</button>
+        ${ebCount ? `<button class="btn btn-sm btn-soft" type="button" data-action="c6-open-earblind">去练听觉盲区本（${ebCount} 词）</button>` : ''}
+      </div>
+      ${renderDiagHistory(hist)}
+    </div>
+  `;
+}
+
+function renderDiagHistory(hist) {
+  if (!hist || !hist.length) return '';
+  return `
+    <div class="c6-diag-history">
+      <div class="muted small" style="font-weight:700">历史诊断记录（最近 ${hist.length} 次，对比进步轨迹）</div>
+      ${hist.slice(0, 6).map((h) => {
+        const d = new Date(h.ts);
+        const dt = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        return `
+          <div class="c6-diag-hrow">
+            <span><strong>${h.total}/15</strong> · <span class="muted">${dt} · ${h.rate}x</span></span>
+            <span>单音 ${h.scoreA}/5 · 语流 ${h.scoreB}/5 · 对话 ${h.scoreC}/5</span>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+// ---------- Main Renderer ----------
+function renderCet6Listening(params = {}) {
+  const data = getTrainData();
+  if (!data || !Array.isArray(data.units) || !data.units.length || data.version !== 2) {
+    return `
+      <div class="page-head"><h1>${uiIcon('headphones', 22)} 六级听力精听特训</h1></div>
+      <div class="card empty-state">未检测到新版 v2 六级听力题库，请刷新页面或清理缓存后重试。</div>
+    `;
+  }
+
+  if (params.unit && data.units.some((u) => u.id === params.unit)) c6State.unitId = params.unit;
+  if (['s0', 's1', 's2', 's3', 'diag'].includes(params.stage)) c6State.stage = params.stage;
+
+  const isDeckStage = c6State.stage === 's1' || c6State.stage === 's2' || c6State.stage === 's3';
+  const deck = isDeckStage ? buildDeck(false) : [];
   const st = loadStats();
+  const ebCount = getEarBlindWids().length;
   const activeUnit = data.units.find((u) => u.id === c6State.unitId);
   const activeTitle = c6State.unitId === '__all__' ? '全 8 章随机混合' : (activeUnit ? activeUnit.shortTitle : '');
   const idx = Math.max(0, Math.min(Math.max(0, deck.length - 1), c6State.idx || 0));
 
-  const bodyHtml = !deck.length
-    ? `
+  let bodyHtml = '';
+  if (c6State.stage === 's0') {
+    bodyHtml = renderSnowballView();
+  } else if (c6State.stage === 'diag') {
+    bodyHtml = renderDiagnosticView();
+  } else if (!deck.length) {
+    bodyHtml = `
       <div class="ctx-paper empty-state" style="padding:36px 20px">
         <div style="font-size:16px;font-weight:720;color:var(--text)">当前筛选暂无题目</div>
-        <div class="muted small">${c6State.scope === 'wrong' ? '这一章目前还没有错题，先切回「本章全部」练起来！' : '请切换其他章节。'}</div>
-        ${c6State.scope === 'wrong' ? `<button class="btn btn-sm btn-primary" type="button" data-action="c6-scope-all" style="margin-top:8px">切回本章全部</button>` : ''}
+        <div class="muted small">${c6State.scope === 'earblind' ? '听觉盲区本目前还没有符合条件的词！' : (c6State.scope === 'wrong' ? '这一关目前没有错题，先切回「本章全部」练起来！' : '请切换其他章节。')}</div>
+        <button class="btn btn-sm btn-primary" type="button" data-action="c6-scope-all" style="margin-top:8px">切回本章全部</button>
       </div>
-    `
-    : (c6State.mode === 'rapid' ? renderRapidCard(deck[idx], idx, deck.length) : renderMcqCard(deck[idx], idx, deck.length));
+    `;
+  } else if (c6State.stage === 's1') {
+    bodyHtml = renderStage1Card(deck[idx], idx, deck.length);
+  } else if (c6State.stage === 's2') {
+    bodyHtml = renderStage2Card(deck[idx], idx, deck.length);
+  } else {
+    bodyHtml = renderStage3Card(deck[idx], idx, deck.length);
+  }
 
   return `
     <div id="cet6ListenRoot">
       <div class="page-head">
         <div class="page-head-row">
           <div>
-            <h1>${uiIcon('headphones', 22)} 六级听力技巧特训</h1>
-            <p class="muted">基于 2016–2024 本地真题词频校准 · 800 核心高频词 · 400 微真题四选一（融 6 大实战技巧）</p>
+            <h1>${uiIcon('headphones', 22)} 六级听力精听特训 <span class="tag tag-green">基础友好版</span></h1>
+            <p class="muted">10词滚雪球 → 词→块→句桥接 → 男女双声慢速对话 → 拼写巩固 · 内置 5 分钟三维诊断与听觉盲区本</p>
           </div>
-          <span class="tag tag-blue">${esc(activeTitle)} · ${deck.length} ${c6State.mode === 'rapid' ? '词' : '题'}</span>
+          <button class="c6-ear-pill" type="button" data-action="c6-open-earblind" title="点击专练听觉盲区本（耳朵不熟的词）">
+            ${uiIcon('headphones', 13)} 听觉盲区本 <b>${ebCount}</b> 词
+          </button>
         </div>
       </div>
 
-      <div class="unit-bar">
-        <div class="unit-ribbon" role="tablist" aria-label="章节选择">
-          <button class="chip chip-sm ${c6State.unitId === '__all__' ? 'chip-active' : ''}" type="button" data-action="c6-unit" data-unit="__all__">
-            <span>全 8 章混合</span>
-            <span class="chip-count">${c6State.mode === 'rapid' ? data.totalWords : data.totalMcq}</span>
-          </button>
-          ${data.units.map((u) => {
-            const arr = c6State.mode === 'rapid' ? u.rapid : u.mcq;
-            const done = arr.filter((it) => !!(st[c6State.mode] && st[c6State.mode][c6State.mode === 'rapid' ? it.wid : it.id])).length;
-            return `
-              <button class="chip chip-sm ${c6State.unitId === u.id ? 'chip-active' : ''}" type="button" data-action="c6-unit" data-unit="${esc(u.id)}">
-                <span>${esc(u.shortTitle)}</span>
-                <span class="chip-count">${done ? `${done}/` : ''}${arr.length}</span>
-              </button>
-            `;
-          }).join('')}
+      ${c6State.stage !== 'diag' ? `
+        <div class="unit-bar">
+          <div class="unit-ribbon" role="tablist" aria-label="章节选择">
+            <button class="chip chip-sm ${c6State.unitId === '__all__' ? 'chip-active' : ''}" type="button" data-action="c6-unit" data-unit="__all__">
+              <span>全 8 章混合</span>
+              <span class="chip-count">${c6State.stage === 's2' ? data.totalDialogue : data.totalWords}</span>
+            </button>
+            ${data.units.map((u) => {
+              const arr = c6State.stage === 's2' ? (u.stage2 || []) : (u.stage1 || []);
+              const stKey = c6State.stage === 's0' ? 's1' : c6State.stage;
+              const done = arr.filter((it) => !!(st[stKey] && st[stKey][c6State.stage === 's2' ? it.id : it.wid])).length;
+              return `
+                <button class="chip chip-sm ${c6State.unitId === u.id ? 'chip-active' : ''}" type="button" data-action="c6-unit" data-unit="${esc(u.id)}">
+                  <span>${esc(u.shortTitle)}</span>
+                  <span class="chip-count">${done ? `${done}/` : ''}${arr.length}</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
         </div>
-      </div>
+      ` : ''}
 
       <div class="card ctx-studio">
         <div class="ctx-studio-controls" style="margin-top:0">
-          <div class="seg seg-sm" aria-label="练习模式">
-            <button class="seg-btn ${c6State.mode === 'mcq' ? 'active' : ''}" type="button" data-action="c6-mode" data-mode="mcq">微真题四选一（技巧）</button>
-            <button class="seg-btn ${c6State.mode === 'rapid' ? 'active' : ''}" type="button" data-action="c6-mode" data-mode="rapid">听音秒辨义（800词）</button>
+          <div class="c6-stage-tabs" role="tablist" aria-label="训练模式">
+            <button class="seg-btn ${c6State.stage === 's0' ? 'active' : ''}" type="button" data-action="c6-stage" data-stage="s0">⓪ 10词滚雪球</button>
+            <button class="seg-btn ${c6State.stage === 's1' ? 'active' : ''}" type="button" data-action="c6-stage" data-stage="s1">① 短句辨词</button>
+            <button class="seg-btn ${c6State.stage === 's2' ? 'active' : ''}" type="button" data-action="c6-stage" data-stage="s2">② 男女慢速对话</button>
+            <button class="seg-btn ${c6State.stage === 's3' ? 'active' : ''}" type="button" data-action="c6-stage" data-stage="s3">③ 短句拼写</button>
+            <button class="seg-btn ${c6State.stage === 'diag' ? 'active' : ''}" type="button" data-action="c6-stage" data-stage="diag">${uiIcon('activity', 13)} 5分钟诊断</button>
           </div>
-          <div class="seg seg-sm" aria-label="顺序">
-            <button class="seg-btn ${c6State.orderMode === 'shuffle' ? 'active' : ''}" type="button" data-action="c6-order" data-order="shuffle">乱序</button>
-            <button class="seg-btn ${c6State.orderMode === 'original' ? 'active' : ''}" type="button" data-action="c6-order" data-order="original">顺序</button>
-          </div>
-          <button class="btn btn-xs btn-soft" type="button" data-action="c6-reshuffle">${uiIcon('refresh', 12)} 重新洗牌</button>
         </div>
 
-        <div class="ctx-studio-controls">
-          <label class="muted small">题量
-            <select class="input input-sm" id="c6ScopeSel">
-              <option value="all" ${c6State.scope === 'all' ? 'selected' : ''}>本章全部</option>
-              <option value="10" ${c6State.scope === '10' ? 'selected' : ''}>随机抽 10 ${c6State.mode === 'rapid' ? '词' : '题'}</option>
-              <option value="20" ${c6State.scope === '20' ? 'selected' : ''}>随机抽 20 ${c6State.mode === 'rapid' ? '词' : '题'}</option>
-              <option value="wrong" ${c6State.scope === 'wrong' ? 'selected' : ''}>仅练错题</option>
-            </select>
-          </label>
-          <label class="muted small">美音语速
-            <select class="input input-sm" id="c6RateSel">
-              ${[0.85, 1.0, 1.15, 1.25].map((x) => `<option value="${x}" ${Number(c6State.rate) === x ? 'selected' : ''}>${x}x${x === 1 ? '（标准）' : ''}</option>`).join('')}
-            </select>
-          </label>
-          ${c6State.mode === 'mcq' ? `<label class="check small"><input type="checkbox" id="c6HideQ" ${c6State.hideQuestion ? 'checked' : ''}> 仿考场隐藏题干</label>` : ''}
-          <label class="check small"><input type="checkbox" id="c6AutoPlay" ${c6State.autoPlay ? 'checked' : ''}> 切题自动播报</label>
-        </div>
-
-        <div class="lst-offline-bar">
-          <span class="tag" id="c6CacheStat">检测本章离线音频…</span>
-          <div class="btn-row tight">
-            ${c6State.caching
-              ? `<span class="tag tag-blue" id="c6CacheProg">缓存中 ${c6State.cacheDone}/${c6State.cacheTotal}…</span><button class="btn btn-xs btn-danger" type="button" data-action="c6-cache-cancel">取消</button>`
-              : `<button class="btn btn-xs btn-soft" type="button" data-action="c6-cache-deck" ${deck.length ? '' : 'disabled'}>${uiIcon('download', 12)} 缓存当前音频</button>`}
-            <button class="btn btn-xs" type="button" data-action="nav" data-to="settings">${uiIcon('package', 12)} 导入 .vpack</button>
+        ${isDeckStage ? `
+          <div class="ctx-studio-controls">
+            <div class="seg seg-sm" aria-label="顺序">
+              <button class="seg-btn ${c6State.orderMode === 'shuffle' ? 'active' : ''}" type="button" data-action="c6-order" data-order="shuffle">乱序</button>
+              <button class="seg-btn ${c6State.orderMode === 'original' ? 'active' : ''}" type="button" data-action="c6-order" data-order="original">顺序</button>
+            </div>
+            <button class="btn btn-xs btn-soft" type="button" data-action="c6-reshuffle">${uiIcon('refresh', 12)} 洗牌</button>
+            <label class="muted small">范围
+              <select class="input input-sm" id="c6ScopeSel">
+                <option value="all" ${c6State.scope === 'all' ? 'selected' : ''}>本章全部</option>
+                <option value="10" ${c6State.scope === '10' ? 'selected' : ''}>随机抽 10 ${c6State.stage === 's2' ? '题' : '句'}</option>
+                <option value="20" ${c6State.scope === '20' ? 'selected' : ''}>随机抽 20 ${c6State.stage === 's2' ? '题' : '句'}</option>
+                <option value="wrong" ${c6State.scope === 'wrong' ? 'selected' : ''}>仅练错题</option>
+                <option value="earblind" ${c6State.scope === 'earblind' ? 'selected' : ''}>仅听觉盲区 (${ebCount})</option>
+              </select>
+            </label>
+            <label class="muted small">语速
+              <select class="input input-sm" id="c6RateSel">
+                ${SPEED_OPTIONS.map((o) => `<option value="${o.v}" ${Math.abs(Number(c6State.rate) - o.v) < 0.01 ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </label>
+            ${c6State.stage === 's2' ? `<label class="check small"><input type="checkbox" id="c6HideQ" ${c6State.hideQuestion ? 'checked' : ''}> 隐藏题干</label>` : ''}
+            ${c6State.stage === 's3' ? `<label class="check small"><input type="checkbox" id="c6SpellHint" ${c6State.spellHint ? 'checked' : ''}> 首字母提示</label>` : ''}
+            <label class="check small"><input type="checkbox" id="c6AutoPlay" ${c6State.autoPlay ? 'checked' : ''}> 自动播</label>
           </div>
-        </div>
+
+          <div class="lst-offline-bar">
+            <span class="tag" id="c6CacheStat">检测本章离线音频…</span>
+            <div class="btn-row tight">
+              ${c6State.caching
+                ? `<span class="tag tag-blue" id="c6CacheProg">缓存中 ${c6State.cacheDone}/${c6State.cacheTotal}…</span><button class="btn btn-xs btn-danger" type="button" data-action="c6-cache-cancel">取消</button>`
+                : `<button class="btn btn-xs btn-soft" type="button" data-action="c6-cache-deck" ${deck.length ? '' : 'disabled'}>${uiIcon('download', 12)} 缓存当前音频</button>`}
+              <button class="btn btn-xs" type="button" data-action="nav" data-to="settings">${uiIcon('package', 12)} 导入 .vpack</button>
+            </div>
+          </div>
+        ` : (c6State.stage === 's0' ? `
+          <div class="ctx-studio-controls">
+            <label class="muted small">原生慢速
+              <select class="input input-sm" id="c6RateSel">
+                ${SPEED_OPTIONS.map((o) => `<option value="${o.v}" ${Math.abs(Number(c6State.rate) - o.v) < 0.01 ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="check small"><input type="checkbox" id="c6AutoPlay" ${c6State.autoPlay ? 'checked' : ''}> 切词自动播</label>
+            <span class="muted small">当前章节：${esc(activeTitle)}</span>
+          </div>
+        ` : '')}
       </div>
 
       ${bodyHtml}
     </div>
   `;
+}
+
+// ---------- Actions & Keyboard ----------
+function submitSpell(giveUp = false, rerender) {
+  const cur = c6State.deck[c6State.idx];
+  if (!cur || !cur.item || c6State.choiceMap[c6State.idx]) return;
+  const item = cur.item;
+  const inputEl = document.getElementById('c6SpellInput');
+  const raw = giveUp ? '' : String((inputEl && inputEl.value) || '').trim();
+  const norm = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z'-]/g, '');
+  const ok = !giveUp && !!raw && (norm(raw) === norm(item.headword) || norm(raw) === norm(item.form));
+  c6State.choiceMap[c6State.idx] = { ok, input: raw };
+  c6State.stepPhase = 2;
+  saveResult('s3', item.wid, ok);
+  if (ok) markEarBlindHit(item.wid); else markEarBlindMiss(item.wid);
+  if (rerender) rerender();
 }
 
 function advance(delta, rerender) {
@@ -11419,39 +13714,29 @@ function advance(delta, rerender) {
   if (next < 0 || next >= c6State.deck.length) return;
   c6State.idx = next;
   c6State.revealQuestion = false;
+  c6State.peekTranscript = false;
+  c6State.stepPhase = 1;
   clearDrawing(true);
   if (rerender) rerender();
-  if (c6State.autoPlay && !c6State.choiceMap[next] && c6State.deck[next]) {
-    const it = c6State.deck[next].item;
-    if (c6State.mode === 'rapid') playTextOnly(it.script);
-    else playMcqFull(it);
-  }
+  if (c6State.autoPlay && !c6State.choiceMap[next]) playCurrent();
 }
 
 async function startCache(rerender) {
   if (c6State.caching || !c6State.deck.length) return;
-  const texts = collectCurrentDeckAudioTexts();
+  const items = collectCurrentDeckAudioItems();
   const ctrl = new AbortController();
-  c6State.caching = true;
-  c6State.cacheCtrl = ctrl;
-  c6State.cacheDone = 0;
-  c6State.cacheTotal = texts.length;
+  c6State.caching = true; c6State.cacheCtrl = ctrl; c6State.cacheDone = 0; c6State.cacheTotal = items.length;
   if (rerender) rerender();
-
   let lastUi = 0;
-  const res = await cacheWordsNeuralAudio(texts.map((t) => ({ headword: t })), { accent: 'en-US' }, (p) => {
-    c6State.cacheDone = p.done;
-    c6State.cacheTotal = p.total;
+  const res = await cacheWordsNeuralAudio(items, { accent: 'en-US', rate: c6State.rate }, (p) => {
+    c6State.cacheDone = p.done; c6State.cacheTotal = p.total;
     const now = Date.now();
     if (now - lastUi >= 120 || p.done >= p.total) {
       lastUi = now;
-      const b = document.getElementById('c6CacheProg');
-      if (b) b.textContent = `缓存中 ${p.done}/${p.total}…`;
+      const b = document.getElementById('c6CacheProg'); if (b) b.textContent = `缓存中 ${p.done}/${p.total}…`;
     }
   }, ctrl.signal);
-
-  c6State.caching = false;
-  c6State.cacheCtrl = null;
+  c6State.caching = false; c6State.cacheCtrl = null;
   if (rerender) rerender();
   if (res.unavailable) toast('当前无法连接神经语音服务，请用电脑打包 .vpack 导入手机', 'error', 4200);
   else if (res.aborted) toast(`已取消缓存（新增 ${res.newlyCached} 条）`);
@@ -11459,23 +13744,30 @@ async function startCache(rerender) {
 }
 function afterCet6ListeningRender(rerender) {
   if (!document.getElementById('cet6ListenRoot')) return;
-
-  const bind = (id, fn) => {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('change', () => fn(el));
-  };
+  const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('change', () => fn(el)); };
   bind('c6ScopeSel', (el) => { stopCet6ListeningPlayer(); c6State.scope = el.value; buildDeck(true); rerender(); });
-  bind('c6RateSel', (el) => { c6State.rate = Number(el.value) || 1.0; });
+  bind('c6RateSel', (el) => { c6State.rate = Number(el.value) || 0.8; rerender(); });
+  bind('c6DiagRateSel', (el) => { c6State.diagRate = Number(el.value) || 0.85; });
   bind('c6HideQ', (el) => { c6State.hideQuestion = el.checked; rerender(); });
+  bind('c6SpellHint', (el) => { c6State.spellHint = el.checked; rerender(); });
   bind('c6AutoPlay', (el) => { c6State.autoPlay = el.checked; });
+
+  const spellIn = document.getElementById('c6SpellInput');
+  if (spellIn) spellIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitSpell(false, rerender); } });
 
   bindDrawCanvas();
 
-  if (c6State.deck.length) {
-    const upcoming = c6State.deck.slice(c6State.idx, c6State.idx + 2).map((e) => ({ headword: e.item.script }));
-    preloadItems(upcoming, { accent: 'en-US' });
+  if (c6State.stage === 's1' || c6State.stage === 's2' || c6State.stage === 's3') {
+    if (c6State.deck.length) {
+      const upcoming = [];
+      c6State.deck.slice(c6State.idx, c6State.idx + 2).forEach(({ item }) => {
+        if (c6State.stage === 's2' && Array.isArray(item.turns)) item.turns.forEach((t) => upcoming.push({ text: t.text, voiceId: speakerVoice(t.speaker) }));
+        else if (item.script) upcoming.push({ text: item.script, voiceId: FEMALE_VOICE });
+      });
+      preloadItems(upcoming, { accent: 'en-US', rate: c6State.rate });
+    }
+    refreshCacheStatusAsync();
   }
-  refreshCacheStatusAsync();
 }
 function handleCet6ListeningAction(action, el, rerender) {
   if (!action || !action.startsWith('c6-')) return false;
@@ -11486,212 +13778,300 @@ function handleCet6ListeningAction(action, el, rerender) {
       stopCet6ListeningPlayer();
       c6State.unitId = el.dataset.unit || 'c6l_1';
       c6State.deckKey = '';
+      if (c6State.stage === 's0') initSnowball(c6State.unitId === '__all__' ? 'random' : 0);
       rerender();
       return true;
-    case 'c6-mode':
+    case 'c6-stage':
       stopCet6ListeningPlayer();
-      c6State.mode = el.dataset.mode === 'rapid' ? 'rapid' : 'mcq';
+      c6State.stage = ['s0', 's1', 's2', 's3', 'diag'].includes(el.dataset.stage) ? el.dataset.stage : 's1';
       c6State.deckKey = '';
+      if (c6State.stage === 's0') initSnowball(c6State.sbGroup);
+      rerender();
+      return true;
+    case 'c6-open-earblind':
+      stopCet6ListeningPlayer();
+      c6State.stage = 's0';
+      initSnowball('earblind');
       rerender();
       return true;
     case 'c6-order':
       stopCet6ListeningPlayer();
       c6State.orderMode = el.dataset.order === 'original' ? 'original' : 'shuffle';
-      buildDeck(true);
-      rerender();
+      buildDeck(true); rerender();
       return true;
     case 'c6-reshuffle':
       stopCet6ListeningPlayer();
       c6State.orderMode = 'shuffle';
-      buildDeck(true);
-      toast('已重新打乱顺序');
-      rerender();
+      buildDeck(true); toast('已重新打乱顺序'); rerender();
       return true;
     case 'c6-scope-all':
       stopCet6ListeningPlayer();
-      c6State.scope = 'all';
-      buildDeck(true);
-      rerender();
+      c6State.scope = 'all'; buildDeck(true); rerender();
       return true;
-    case 'c6-play-full':
-      if (cur && cur.item) playMcqFull(cur.item);
+    case 'c6-opt-lang':
+      c6State.optLang = el.dataset.lang === 'en' ? 'en' : 'zh'; rerender();
       return true;
-    case 'c6-play-script':
-      if (cur && cur.item) playTextOnly(cur.item.script);
-      return true;
-    case 'c6-play-q':
-      if (cur && cur.item && cur.item.question) {
-        c6State.revealQuestion = true;
-        const qBox = document.getElementById('c6QuestionText');
-        if (qBox) { qBox.textContent = `Question: ${cur.item.question}`; qBox.classList.remove('c6-q-hidden'); }
-        playTextOnly(`Question. ${cur.item.question}`);
+    case 'c6-play':
+      playCurrent(); return true;
+    case 'c6-play-slow':
+      playCurrent(0.7); return true;
+    case 'c6-play-bridge':
+      if (c6State.stage === 's0') {
+        const it = c6State.sbPhase === 'learn' ? c6State.sbItems[c6State.sbLearnIdx] : c6State.sbQueue[0];
+        if (it) playBridgeSequence(it, c6State.rate);
+      } else if (cur && cur.item) {
+        if (c6State.stage === 's2') playDialogueWithKeywords(cur.item, c6State.rate);
+        else playBridgeSequence(cur.item, c6State.rate);
       }
       return true;
-    case 'c6-reveal-q':
-      if (cur && !c6State.revealQuestion && c6State.hideQuestion) {
+    case 'c6-play-turn':
+      if (cur && cur.item && Array.isArray(cur.item.turns)) {
+        const t = cur.item.turns[Number(el.dataset.ti) || 0];
+        if (t && t.text) playSingleLine(t.text, speakerVoice(t.speaker), c6State.rate, false);
+      }
+      return true;
+    case 'c6-play-q':
+      if (cur && cur.item && cur.item.questionEn) {
         c6State.revealQuestion = true;
+        const lastSpk = cur.item.turns && cur.item.turns[1] ? cur.item.turns[1].speaker : 'W';
+        playSingleLine(`Question. ${cur.item.questionEn}`, lastSpk === 'M' ? FEMALE_VOICE : MALE_VOICE, c6State.rate, false);
         rerender();
       }
       return true;
-    case 'c6-pick-mcq':
+    case 'c6-toggle-peek':
+      if (!c6State.peekTranscript) { c6State.peekTranscript = true; c6State.stepPhase = 2; }
+      else { c6State.peekTranscript = false; c6State.stepPhase = 3; }
+      rerender(); return true;
+    case 'c6-toggle-loop':
+      c6State.loopOne = !c6State.loopOne;
+      toast(c6State.loopOne ? '已开启单句/对话循环' : '已关闭循环');
+      rerender(); return true;
+    case 'c6-reveal-q':
+      if (cur && !c6State.revealQuestion && c6State.hideQuestion) { c6State.revealQuestion = true; rerender(); }
+      return true;
+    // Stage 0 Snowball Actions
+    case 'c6-sb-group': {
+      stopAudioOnly();
+      const rawG = el.dataset.group;
+      const g = rawG === 'random' || rawG === 'earblind' ? rawG : (Number(rawG) || 0);
+      initSnowball(g);
+      rerender();
+      if (c6State.autoPlay && c6State.sbItems[0]) playSingleLine(c6State.sbItems[0].headword, FEMALE_VOICE, c6State.rate, false);
+      return true;
+    }
+    case 'c6-sb-learn-prev':
+      stopAudioOnly();
+      if (c6State.sbLearnIdx > 0) c6State.sbLearnIdx--;
+      rerender();
+      if (c6State.autoPlay && c6State.sbItems[c6State.sbLearnIdx]) playSingleLine(c6State.sbItems[c6State.sbLearnIdx].headword, FEMALE_VOICE, c6State.rate, false);
+      return true;
+    case 'c6-sb-learn-next':
+      stopAudioOnly();
+      if (c6State.sbLearnIdx < c6State.sbItems.length - 1) {
+        c6State.sbLearnIdx++;
+        rerender();
+        if (c6State.autoPlay && c6State.sbItems[c6State.sbLearnIdx]) playSingleLine(c6State.sbItems[c6State.sbLearnIdx].headword, FEMALE_VOICE, c6State.rate, false);
+      } else {
+        startSnowballQuiz();
+        rerender();
+        if (c6State.autoPlay && c6State.sbQueue[0]) playSingleLine(c6State.sbQueue[0].headword, FEMALE_VOICE, c6State.rate, false);
+      }
+      return true;
+    case 'c6-sb-start-quiz':
+      stopAudioOnly(); startSnowballQuiz(); rerender();
+      if (c6State.autoPlay && c6State.sbQueue[0]) playSingleLine(c6State.sbQueue[0].headword, FEMALE_VOICE, c6State.rate, false);
+      return true;
+    case 'c6-sb-back-learn':
+      stopAudioOnly(); c6State.sbPhase = 'learn'; c6State.sbLearnIdx = 0; c6State.sbFeedback = null; rerender();
+      return true;
+    case 'c6-sb-hint-sentence':
+      if (c6State.sbQueue[0]) playSingleLine(c6State.sbQueue[0].script, FEMALE_VOICE, c6State.rate, false);
+      return true;
+    case 'c6-sb-pick':
+      answerSnowball(Number(el.dataset.oi), false); rerender();
+      return true;
+    case 'c6-sb-skip':
+      answerSnowball(-1, true); rerender();
+      return true;
+    case 'c6-sb-fb-next':
+      advanceSnowballFeedback(); rerender();
+      return true;
+    case 'c6-sb-to-s1':
+      stopCet6ListeningPlayer();
+      c6State.stage = 's1';
+      c6State.deck = c6State.sbItems.map((item) => ({ unitId: c6State.unitId, unitShort: '本组10词', item }));
+      c6State.deckKey = `sb_bridge_${Date.now()}`;
+      c6State.idx = 0; c6State.choiceMap = {}; c6State.s1OptionsMap = {};
+      rerender(); return true;
+    // Diagnostic Actions
+    case 'c6-diag-start':
+      stopAudioOnly(); startDiagnostic(); rerender();
+      if (c6State.autoPlay) playCurrent();
+      return true;
+    case 'c6-diag-reset':
+      stopAudioOnly(); c6State.diagStatus = 'idle'; rerender();
+      return true;
+    case 'c6-diag-pick':
+      submitDiagAnswer(Number(el.dataset.oi), false); rerender();
+      if (c6State.diagStatus === 'running' && c6State.autoPlay) playCurrent();
+      return true;
+    case 'c6-diag-skip':
+      submitDiagAnswer(-1, true); rerender();
+      if (c6State.diagStatus === 'running' && c6State.autoPlay) playCurrent();
+      return true;
+    // Standard Stage 1/2/3 Actions
+    case 'c6-pick-s1':
+      if (cur && cur.item && !c6State.choiceMap[c6State.idx]) {
+        const oi = Number(el.dataset.oi);
+        const ok = !!(getS1Options(c6State.idx, cur.item)[oi] && getS1Options(c6State.idx, cur.item)[oi].ok);
+        c6State.choiceMap[c6State.idx] = { picked: oi, ok };
+        c6State.drawTool = 'off'; c6State.stepPhase = 2;
+        saveResult('s1', cur.item.wid, ok);
+        if (ok) markEarBlindHit(cur.item.wid); else markEarBlindMiss(cur.item.wid);
+        rerender();
+      }
+      return true;
+    case 'c6-pick-s2':
       if (cur && cur.item && !c6State.choiceMap[c6State.idx]) {
         const oi = Number(el.dataset.oi);
         const ok = oi === cur.item.answer;
         c6State.choiceMap[c6State.idx] = { picked: oi, ok };
-        c6State.drawTool = 'off';
-        saveResult('mcq', cur.item.id, ok);
+        c6State.drawTool = 'off'; c6State.stepPhase = 2;
+        saveResult('s2', cur.item.id, ok);
+        if (!ok) (cur.item.targetWids || []).forEach((w) => markEarBlindMiss(w));
         rerender();
       }
       return true;
-    case 'c6-pick-rapid':
-      if (cur && cur.item && !c6State.choiceMap[c6State.idx]) {
-        const oi = Number(el.dataset.oi);
-        const opts = getRapidOptions(c6State.idx, cur.item);
-        const ok = !!(opts[oi] && opts[oi].ok);
-        c6State.choiceMap[c6State.idx] = { picked: oi, ok };
-        c6State.drawTool = 'off';
-        saveResult('rapid', cur.item.wid, ok);
-        rerender();
-      }
-      return true;
-    case 'c6-draw-toggle':
-      c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off';
-      rerender();
-      return true;
-    case 'c6-draw-pen':
-      c6State.drawTool = 'pen';
-      rerender();
-      return true;
-    case 'c6-draw-eraser':
-      c6State.drawTool = 'eraser';
-      rerender();
-      return true;
-    case 'c6-draw-off':
-      c6State.drawTool = 'off';
-      rerender();
-      return true;
-    case 'c6-draw-color':
-      if (el.dataset.color && DRAW_INKS[el.dataset.color]) {
-        c6State.drawColor = el.dataset.color;
-        c6State.drawTool = 'pen';
-        rerender();
-      }
-      return true;
-    case 'c6-draw-undo':
-      if (c6State.strokes.length) {
-        c6State.strokes.pop();
-        redrawCanvas();
-        syncDrawButtons();
-      }
-      return true;
-    case 'c6-draw-clear':
-      clearDrawing(false);
-      toast('已擦除本题划线');
-      return true;
-    case 'c6-prev':
-      advance(-1, rerender);
-      return true;
+    case 'c6-check-spell': submitSpell(false, rerender); return true;
+    case 'c6-giveup-spell': submitSpell(true, rerender); return true;
+    case 'c6-prev': advance(-1, rerender); return true;
     case 'c6-next':
       if (c6State.idx < c6State.deck.length - 1) advance(1, rerender);
-      else {
-        buildDeck(true);
-        toast('已开启新一轮乱序特训');
+      else { buildDeck(true); toast('已开启新一轮乱序精听'); rerender(); }
+      return true;
+    // Draw Scratchpad
+    case 'c6-draw-toggle': c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off'; rerender(); return true;
+    case 'c6-draw-pen': c6State.drawTool = 'pen'; rerender(); return true;
+    case 'c6-draw-eraser': c6State.drawTool = 'eraser'; rerender(); return true;
+    case 'c6-draw-off': c6State.drawTool = 'off'; rerender(); return true;
+    case 'c6-draw-color':
+      if (el.dataset.color && DRAW_INKS[el.dataset.color]) { c6State.drawColor = el.dataset.color; c6State.drawTool = 'pen'; rerender(); }
+      return true;
+    case 'c6-draw-undo':
+      if (c6State.strokes.length) { c6State.strokes.pop(); redrawCanvas(); syncDrawButtons(); }
+      return true;
+    case 'c6-draw-clear': clearDrawing(false); toast('已擦除本题划线'); return true;
+    // Word Lists
+    case 'c6-toggle-earblind': {
+      const wid = el.dataset.wid;
+      if (wid) {
+        const on = toggleEarBlindManual(wid);
+        toast(on ? '已加入听觉盲区本' : '已移出听觉盲区本');
         rerender();
       }
       return true;
+    }
     case 'c6-toggle-freq': {
       const wid = el.dataset.wid;
-      if (wid) {
-        const on = toggleFrequent(wid);
-        toast(on ? '已加入常错本' : '已移出常错本');
-        rerender();
-      }
+      if (wid) { toast(toggleFrequent(wid) ? '已加入常错本' : '已移出常错本'); rerender(); }
       return true;
     }
     case 'c6-toggle-imp': {
       const wid = el.dataset.wid;
-      if (wid) {
-        const on = toggleImportant(wid);
-        toast(on ? '已加入重要本 ★' : '已移出重要本');
-        rerender();
-      }
+      if (wid) { toast(toggleImportant(wid) ? '已加入重要本 ★' : '已移出重要本'); rerender(); }
       return true;
     }
-    case 'c6-cache-deck':
-      startCache(rerender);
-      return true;
+    case 'c6-cache-deck': startCache(rerender); return true;
     case 'c6-cache-cancel':
       if (c6State.cacheCtrl) { try { c6State.cacheCtrl.abort(); } catch (e) {} }
-      c6State.caching = false;
-      rerender();
-      return true;
-    default:
-      return false;
+      c6State.caching = false; rerender(); return true;
+    default: return false;
   }
 }
 function handleCet6ListeningKey(e, rerender) {
   if (!document.getElementById('cet6ListenRoot')) return false;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+
+  if (e.key === 'r' || e.key === 'R') { e.preventDefault(); playCurrent(); return true; }
+  if (e.key === 's' || e.key === 'S') { e.preventDefault(); playCurrent(0.7); return true; }
+  if (e.key === 'b' || e.key === 'B') {
+    e.preventDefault();
+    if (c6State.stage === 's0') {
+      const it = c6State.sbPhase === 'learn' ? c6State.sbItems[c6State.sbLearnIdx] : c6State.sbQueue[0];
+      if (it) playBridgeSequence(it, c6State.rate);
+    } else if (c6State.deck[c6State.idx]) {
+      if (c6State.stage === 's2') playDialogueWithKeywords(c6State.deck[c6State.idx].item, c6State.rate);
+      else playBridgeSequence(c6State.deck[c6State.idx].item, c6State.rate);
+    }
+    return true;
+  }
+
+  // Stage 0 keys
+  if (c6State.stage === 's0') {
+    if (c6State.sbPhase === 'learn' && e.key === 'Enter') {
+      e.preventDefault();
+      handleCet6ListeningAction('c6-sb-learn-next', { dataset: {} }, rerender);
+      return true;
+    }
+    if (c6State.sbPhase === 'quiz') {
+      if (!c6State.sbFeedback && ['1', '2', '3', '4'].includes(e.key)) {
+        e.preventDefault(); answerSnowball(Number(e.key) - 1, false); rerender(); return true;
+      }
+      if (c6State.sbFeedback && e.key === 'Enter') {
+        e.preventDefault(); advanceSnowballFeedback(); rerender(); return true;
+      }
+    }
+    return false;
+  }
+
+  // Diagnostic keys
+  if (c6State.stage === 'diag' && c6State.diagStatus === 'running') {
+    if (['1', '2', '3', '4'].includes(e.key)) {
+      e.preventDefault();
+      submitDiagAnswer(Number(e.key) - 1, false);
+      rerender();
+      if (c6State.diagStatus === 'running' && c6State.autoPlay) playCurrent();
+      return true;
+    }
+    return false;
+  }
+
   const cur = c6State.deck[c6State.idx];
   if (!cur) return false;
-  if (e.key === 'p' || e.key === 'P') {
+  if (e.key === 'h' || e.key === 'H') {
     e.preventDefault();
-    c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off';
-    rerender();
-    return true;
+    if (!c6State.peekTranscript) { c6State.peekTranscript = true; c6State.stepPhase = 2; }
+    else { c6State.peekTranscript = false; c6State.stepPhase = 3; }
+    rerender(); return true;
+  }
+  if ((e.key === 'p' || e.key === 'P') && c6State.stage !== 's3') {
+    e.preventDefault(); c6State.drawTool = c6State.drawTool === 'off' ? 'pen' : 'off'; rerender(); return true;
   }
   if (c6State.drawTool !== 'off') {
-    if (e.key === 'e' || e.key === 'E') {
-      e.preventDefault();
-      c6State.drawTool = 'eraser';
-      rerender();
-      return true;
-    }
-    if (e.key === 'c' || e.key === 'C') {
-      e.preventDefault();
-      clearDrawing(false);
-      toast('已擦除本题划线');
-      return true;
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      c6State.drawTool = 'off';
-      rerender();
-      return true;
-    }
+    if (e.key === 'e' || e.key === 'E') { e.preventDefault(); c6State.drawTool = 'eraser'; rerender(); return true; }
+    if (e.key === 'c' || e.key === 'C') { e.preventDefault(); clearDrawing(false); toast('已擦除本题划线'); return true; }
+    if (e.key === 'Escape') { e.preventDefault(); c6State.drawTool = 'off'; rerender(); return true; }
     if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
-      e.preventDefault();
-      if (c6State.strokes.length) {
-        c6State.strokes.pop();
-        redrawCanvas();
-        syncDrawButtons();
-      }
-      return true;
+      e.preventDefault(); if (c6State.strokes.length) { c6State.strokes.pop(); redrawCanvas(); syncDrawButtons(); } return true;
     }
   }
-  if (e.key === 'r' || e.key === 'R') {
-    e.preventDefault();
-    if (c6State.mode === 'rapid') playTextOnly(cur.item.script);
-    else playMcqFull(cur.item);
-    return true;
-  }
-  if (['1', '2', '3', '4'].includes(e.key) && !c6State.choiceMap[c6State.idx]) {
+  if (['1', '2', '3', '4'].includes(e.key) && c6State.stage !== 's3' && !c6State.choiceMap[c6State.idx]) {
     e.preventDefault();
     const oi = Number(e.key) - 1;
-    c6State.drawTool = 'off';
-    if (c6State.mode === 'rapid') {
-      const opts = getRapidOptions(c6State.idx, cur.item);
-      const ok = !!(opts[oi] && opts[oi].ok);
+    c6State.drawTool = 'off'; c6State.stepPhase = 2;
+    if (c6State.stage === 's1') {
+      const ok = !!(getS1Options(c6State.idx, cur.item)[oi] && getS1Options(c6State.idx, cur.item)[oi].ok);
       c6State.choiceMap[c6State.idx] = { picked: oi, ok };
-      saveResult('rapid', cur.item.wid, ok);
+      saveResult('s1', cur.item.wid, ok);
+      if (ok) markEarBlindHit(cur.item.wid); else markEarBlindMiss(cur.item.wid);
     } else {
       const ok = oi === cur.item.answer;
       c6State.choiceMap[c6State.idx] = { picked: oi, ok };
-      saveResult('mcq', cur.item.id, ok);
+      saveResult('s2', cur.item.id, ok);
+      if (!ok) (cur.item.targetWids || []).forEach((w) => markEarBlindMiss(w));
     }
-    rerender();
-    return true;
+    rerender(); return true;
   }
   if (e.key === 'Enter' && c6State.choiceMap[c6State.idx]) {
     e.preventDefault();
@@ -11711,6 +14091,2003 @@ exports.handleCet6ListeningAction = handleCet6ListeningAction;
 exports.handleCet6ListeningKey = handleCet6ListeningKey;
 
     },
+    "src/views/cet6Wt.js": function (exports, __req) {
+// ============================================================
+// Standalone Section: 六级写译特训 v5.4.0 (#/cet6-wt)
+// Pure, focused reading & writing practice — ZERO audio/TTS clutter!
+// 1. 整句写译特训 (practice):
+//    - Prominent direction toggle: 汉译英（中→英） ⇄ 英译汉（英→中）
+//    - Default mode = 整句翻译 (full); secondary optional = 核心词挖空 / 四选一避坑
+//    - Post-answer card: 参考译文 + 升级对照 + 延伸知识点精讲 (points) + 核心语块 + 模板
+// 2. 800词真题词表 (vocab800):
+//    - 10 sections × 80 words = 800 (原 500 核心 + 2016–2024 六级真题高频补录 300)
+//    - Flexible group size input (每组 N 词 / 整版块) — no rigid 20/50 buttons
+//    - 3 seamless ways to launch whole-sentence practice:
+//      (a) 当前组练整句  (b) 用刚背过的 K 词练整句  (c) 勾选任意生词练整句
+// 3. 我的金句本 (saved): 支持全部 645 条句子持久化复盘 + 整句再练
+// ============================================================
+const { esc, isTypingTarget } = __req("src/core/utils.js");
+const { getAiConfig, getAiStatus, gradeTranslation, askAiFollowup } = __req("src/core/ai.js");
+const { toast } = __req("src/ui/components.js");
+const { uiIcon } = __req("src/ui/icons.js");
+const SAVED_KEY = 'vocab_pro_cet6_wt_saved_v1';
+const STATS_KEY = 'vocab_pro_cet6_wt_stats_v1';
+const DICT_KEY = 'vocab_pro_cet6_wt_dict800_v1';
+const LEGACY_DICT_KEY = 'vocab_pro_cet6_wt_dict500_v1';
+
+const GROUP_SIZE_PRESETS = [
+  { val: 15, label: '15' },
+  { val: 25, label: '25' },
+  { val: 40, label: '40' },
+  { val: 0, label: '整版块' }
+];
+
+const POINT_TYPE_CLS = {
+  '语法结构': 'pt-grammar',
+  '词汇辨析': 'pt-vocab',
+  '高频搭配': 'pt-colloc',
+  '翻译技巧': 'pt-trans',
+  '考场避坑': 'pt-trap'
+};
+
+const wtState = {
+  tab: 'practice',           // 'practice' | 'vocab800' | 'saved'
+  dir: 'zh2en',              // 'zh2en' | 'en2zh'
+  themeId: 'wt_1',           // 'wt_1'..'wt_8' | '__all__' | '__wrong__' | '__saved__'
+  orderMode: 'original',     // 'original' | 'shuffle'
+  zh2enMode: 'full',         // DEFAULT = 'full' (整句汉译英) | optional 'cloze'
+  en2zhMode: 'full',         // DEFAULT = 'full' (整句英译汉) | optional 'choice'
+  showHint: false,
+  deck: [],
+  deckKey: '',
+  idx: 0,
+  // Per-item transient session answers
+  zh2enResult: {},           // { [key]: { mode, input, ok, targetHit?, inflectionNote?, hits?, missing?, total? } }
+  en2zhResult: {},           // { [key]: { mode, picked, pickedKind?, ok, input? } }
+  en2zhOptsMap: {},          // { [sentId]: [{ text, kind: 'natural'|'stiff'|'wrong' }] }
+  // Word-to-sentence linked session
+  w2sSession: null,          // null | { label, items: [{ vocabNum, vocabEn, vocabZh, sentId, span }], hideTargetEn: true }
+  // 800-word vocab state
+  dictScope: 'w1',           // '__all__' | '__writing__' | '__translation__' | '__cet6__' | '__wrong__' | 'w1'..'w4' | 't1'..'t6'
+  dictGroupSize: 0,          // 0 = whole section/scope, or positive int N
+  dictGroupIdx: 0,           // 0-based page within current scope
+  dictMode: 'list',          // 'list' (速览/勾选/背诵) | 'quiz' (默写模式)
+  dictOrder: 'original',     // 'original' | 'shuffle'
+  dictHint: false,
+  dictDeck: [],
+  dictDeckKey: '',
+  dictIdx: 0,
+  dictFeedback: null,        // { input, ok, item }
+  dictSearch: '',
+  dictExpanded: {},          // { [num]: true }
+  dictExpandAll: false,
+  sessionStudiedNums: [],    // words studied/checked/skipped in current quiz session
+  selectedNums: {},          // { [num]: true } checked checkboxes in list view
+  // Saved filter
+  savedFilter: '__all__',
+  // Per-sentence AI grading & follow-up Q&A state (keyed by `${dir}:${rKey}`)
+  aiGrades: {},              // { [aiKey]: { status: 'loading'|'done'|'error', data?, error?, userText } }
+  aiChats: {},               // { [aiKey]: [{ role: 'user'|'assistant', text }] }
+  aiAskLoading: {}           // { [aiKey]: boolean }
+};
+
+function aiStateKey(item, dir = wtState.dir) {
+  return `${dir}:${itemResultKey(item)}`;
+}
+
+const AI_QUICK_QUESTIONS = [
+  '我这样写扣分点在哪？',
+  '还能怎么换种更地道的表达？',
+  '这句考场最容易踩什么坑？'
+];
+
+const AI_ISSUE_CLS = {
+  '语法错误': 'ai-iss-red',
+  '漏译/误译': 'ai-iss-red',
+  '搭配不当': 'ai-iss-amber',
+  '翻译腔': 'ai-iss-amber',
+  '拼写/词形': 'ai-iss-blue',
+  '表达可升级': 'ai-iss-green'
+};
+
+function getData() {
+  return (typeof window !== 'undefined' && window.CET6_WT_DATA) || null;
+}
+
+function getVocabRoot(data) {
+  return (data && (data.vocab800 || data.vocab500)) || null;
+}
+
+function shuffleArray(arr) {
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+  }
+  return out;
+}
+
+// ---------- Persistent Storage ----------
+function loadSaved() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (e) { return []; }
+}
+function saveSaved(list) {
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(list)); } catch (e) {}
+}
+function isSaved(id) { return loadSaved().includes(id); }
+function toggleSavedId(id) {
+  const list = loadSaved();
+  const idx = list.indexOf(id);
+  let added = false;
+  if (idx >= 0) list.splice(idx, 1);
+  else { list.unshift(id); added = true; }
+  saveSaved(list);
+  return added;
+}
+
+function loadStats() {
+  try {
+    const p = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
+    return {
+      zh2en: p.zh2en || {},
+      en2zh: p.en2zh || {},
+      wrong: p.wrong || {}
+    };
+  } catch (e) { return { zh2en: {}, en2zh: {}, wrong: {} }; }
+}
+function saveStats(st) {
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(st)); } catch (e) {}
+}
+function recordSentenceStat(dir, id, ok) {
+  const st = loadStats();
+  const bucket = dir === 'en2zh' ? st.en2zh : st.zh2en;
+  const cur = bucket[id] || { done: 0, ok: 0, wrong: 0 };
+  cur.done++;
+  if (ok) {
+    cur.ok++;
+    if (st.wrong[id] && cur.ok >= 1) delete st.wrong[id];
+  } else {
+    cur.wrong++;
+    st.wrong[id] = true;
+  }
+  bucket[id] = cur;
+  saveStats(st);
+}
+
+function loadDictStore() {
+  try {
+    const raw = localStorage.getItem(DICT_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return { done: p.done || {}, wrong: p.wrong || {} };
+    }
+    // Lightweight fallback so legacy progress doesn't break anything
+    const oldRaw = localStorage.getItem(LEGACY_DICT_KEY);
+    if (oldRaw) {
+      const p = JSON.parse(oldRaw);
+      return { done: p.done || {}, wrong: p.wrong || {} };
+    }
+  } catch (e) {}
+  return { done: {}, wrong: {} };
+}
+function saveDictStore(ds) {
+  try { localStorage.setItem(DICT_KEY, JSON.stringify(ds)); } catch (e) {}
+}
+function recordDictResult(num, ok) {
+  const ds = loadDictStore();
+  const cur = ds.done[num] || { ok: 0, wrong: 0, last: false };
+  if (ok) {
+    cur.ok++;
+    cur.last = true;
+    delete ds.wrong[num];
+  } else {
+    cur.wrong++;
+    cur.last = false;
+    ds.wrong[num] = true;
+  }
+  ds.done[num] = cur;
+  saveDictStore(ds);
+  if (!wtState.sessionStudiedNums.includes(num)) {
+    wtState.sessionStudiedNums.push(num);
+  }
+}
+
+// ---------- Data Helpers ----------
+function flattenSentences(data) {
+  if (!data || !Array.isArray(data.themes)) return [];
+  const out = [];
+  for (const t of data.themes) {
+    for (const it of t.items || []) {
+      out.push({ ...it, themeId: t.id, themeTitle: t.shortTitle || t.title, themeFull: t.title });
+    }
+  }
+  return out;
+}
+
+function getAllSentenceMap(data) {
+  const map = {};
+  if (!data) return map;
+  for (const t of data.themes || []) {
+    for (const it of t.items || []) {
+      map[it.id] = { ...it, themeId: t.id, themeTitle: t.shortTitle || t.title, themeFull: t.title };
+    }
+  }
+  for (const it of data.vocabSentences || []) {
+    map[it.id] = { ...it, themeId: it.themeId || 'vocab_ext', themeTitle: it.themeTitle || it.modShort || '真题例句' };
+  }
+  return map;
+}
+
+function getSentenceById(data, id) {
+  return getAllSentenceMap(data)[id] || null;
+}
+
+function itemResultKey(item) {
+  return wtState.w2sSession && item.vocabNum ? `w2s_${item.vocabNum}` : item.id;
+}
+
+function highlightSpan(text, span) {
+  const s = String(text || '');
+  const sp = String(span || '').trim();
+  if (!sp) return esc(s);
+  const pos = s.indexOf(sp);
+  if (pos < 0) return esc(s);
+  return `${esc(s.slice(0, pos))}<mark class="wt-hi">${esc(s.slice(pos, pos + sp.length))}</mark>${esc(s.slice(pos + sp.length))}`;
+}
+
+function ensureDeck(data, forceRebuild = false) {
+  const sessionTag = wtState.w2sSession
+    ? `w2s:${wtState.w2sSession.label}:${wtState.w2sSession.items.map((x) => x.vocabNum).join(',')}`
+    : `theme:${wtState.themeId}`;
+  const key = `${sessionTag}|${wtState.orderMode}`;
+  if (!forceRebuild && wtState.deckKey === key && wtState.deck.length) return wtState.deck;
+
+  let pool = [];
+  if (wtState.w2sSession) {
+    const map = getAllSentenceMap(data);
+    pool = wtState.w2sSession.items
+      .map((entry) => {
+        const sent = map[entry.sentId];
+        if (!sent) return null;
+        return {
+          ...sent,
+          cloze: entry.span || sent.cloze,
+          targetSpan: entry.span || sent.cloze,
+          vocabNum: entry.vocabNum,
+          vocabEn: entry.vocabEn,
+          vocabZh: entry.vocabZh
+        };
+      })
+      .filter(Boolean);
+  } else {
+    const all = flattenSentences(data);
+    if (wtState.themeId === '__all__') {
+      pool = all;
+    } else if (wtState.themeId === '__wrong__') {
+      const st = loadStats();
+      const map = getAllSentenceMap(data);
+      pool = Object.keys(st.wrong).map((id) => map[id]).filter(Boolean);
+    } else if (wtState.themeId === '__saved__') {
+      const map = getAllSentenceMap(data);
+      pool = loadSaved().map((id) => map[id]).filter(Boolean);
+    } else {
+      pool = all.filter((it) => it.themeId === wtState.themeId);
+    }
+  }
+  wtState.deck = wtState.orderMode === 'shuffle' ? shuffleArray(pool) : pool;
+  wtState.deckKey = key;
+  wtState.idx = 0;
+  return wtState.deck;
+}
+
+function getDictModules(data) {
+  const root = getVocabRoot(data);
+  return (root && Array.isArray(root.modules)) ? root.modules : [];
+}
+
+function getAllDictItems(data) {
+  const mods = getDictModules(data);
+  const all = [];
+  for (const m of mods) {
+    for (const it of m.items || []) all.push({ ...it, modId: m.id, modShort: m.short, modGroup: m.group });
+  }
+  all.sort((a, b) => a.num - b.num);
+  return all;
+}
+
+function getDictScopeItems(data) {
+  const all = getAllDictItems(data);
+  const ds = loadDictStore();
+  if (wtState.dictScope === '__all__') return all;
+  if (wtState.dictScope === '__writing__') return all.filter((x) => x.modGroup === 'writing');
+  if (wtState.dictScope === '__translation__') return all.filter((x) => x.modGroup === 'translation');
+  if (wtState.dictScope === '__cet6__') return all.filter((x) => x.origin === 'cet6');
+  if (wtState.dictScope === '__wrong__') return all.filter((x) => ds.wrong[x.num]);
+  return all.filter((x) => x.modId === wtState.dictScope);
+}
+
+function getDictScopeLabel(data) {
+  const mods = getDictModules(data);
+  if (wtState.dictScope === '__all__') return '全部 800 词';
+  if (wtState.dictScope === '__writing__') return '写作篇 320 词';
+  if (wtState.dictScope === '__translation__') return '翻译篇 480 词';
+  if (wtState.dictScope === '__cet6__') return '六级真题补录';
+  if (wtState.dictScope === '__wrong__') return '错词本';
+  const m = mods.find((x) => x.id === wtState.dictScope);
+  return m ? m.short : '当前版块';
+}
+
+function getDictPool(data) {
+  const scopeItems = getDictScopeItems(data);
+  const size = parseInt(wtState.dictGroupSize, 10) || 0;
+  if (!size || size <= 0 || size >= scopeItems.length) {
+    wtState.dictGroupIdx = 0;
+    return scopeItems;
+  }
+  const maxIdx = Math.max(0, Math.ceil(scopeItems.length / size) - 1);
+  wtState.dictGroupIdx = Math.max(0, Math.min(wtState.dictGroupIdx, maxIdx));
+  const start = wtState.dictGroupIdx * size;
+  return scopeItems.slice(start, start + size);
+}
+
+function getDictGroupLabel(data) {
+  const scopeItems = getDictScopeItems(data);
+  const base = getDictScopeLabel(data);
+  const size = parseInt(wtState.dictGroupSize, 10) || 0;
+  if (!size || size <= 0 || size >= scopeItems.length) return base;
+  const maxIdx = Math.ceil(scopeItems.length / size);
+  const s = wtState.dictGroupIdx * size + 1;
+  const e = Math.min(scopeItems.length, s + size - 1);
+  return `${base} · 第 ${wtState.dictGroupIdx + 1}/${maxIdx} 组（${s}–${e}）`;
+}
+
+function getDictDeckKey() {
+  return `${wtState.dictScope}|${wtState.dictGroupSize}|${wtState.dictGroupIdx}|${wtState.dictOrder}`;
+}
+
+function ensureDictDeck(data, forceRebuild = false) {
+  const key = getDictDeckKey();
+  if (!forceRebuild && wtState.dictDeckKey === key) return wtState.dictDeck;
+  const pool = getDictPool(data);
+  wtState.dictDeck = wtState.dictOrder === 'shuffle' ? shuffleArray(pool) : pool;
+  wtState.dictDeckKey = key;
+  wtState.dictIdx = 0;
+  wtState.dictFeedback = null;
+  return wtState.dictDeck;
+}
+
+// ---------- Normalization & Grading ----------
+function normEng(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[’‘`]/g, "'")
+    .replace(/[^a-z0-9'\s-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildDictCandidates(enRaw) {
+  const raw = String(enRaw || '').trim();
+  const cands = new Set();
+  const add = (s) => {
+    const n = normEng(s).replace(/\.{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+    if (n) cands.add(n);
+    const nh = n.replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+    if (nh) cands.add(nh);
+  };
+  add(raw);
+  if (raw.includes('/')) raw.split('/').forEach((p) => add(p));
+  if (raw.includes('...')) add(raw.replace(/\s*\.\.\.\s*/g, ' '));
+  return Array.from(cands);
+}
+
+function gradeCloze(userInput, targetCloze, extraVocabEn = '') {
+  const u = normEng(userInput);
+  const t = normEng(targetCloze);
+  if (!u) return { ok: false, empty: true };
+  if (u === t || u.replace(/-/g, ' ') === t.replace(/-/g, ' ')) return { ok: true, exact: true };
+
+  const stripArt = (x) => x.replace(/^(?:the|a|an)\s+/i, '');
+  if (stripArt(u) === stripArt(t)) return { ok: true, exact: false };
+
+  if (extraVocabEn) {
+    const uNoHyphen = u.replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+    const baseCands = buildDictCandidates(extraVocabEn);
+    if (baseCands.includes(u) || baseCands.includes(uNoHyphen)) {
+      return { ok: true, exact: false, inflectionNote: targetCloze };
+    }
+    const stem = (w) => w.replace(/(?:ing|ied|ies|es|ed|ly|s|d)$/i, '');
+    if (!u.includes(' ') && !t.includes(' ') && u.length >= 4 && stem(u) === stem(t)) {
+      return { ok: true, exact: false, inflectionNote: targetCloze };
+    }
+  }
+  return { ok: false, exact: false };
+}
+
+function extractKeyTokens(item) {
+  const stop = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was', 'were', 'has', 'have', 'can', 'will', 'not', 'but', 'its', 'our', 'their', 'more', 'most', 'very', 'than', 'also']);
+  const tokens = [];
+  for (const ch of item.chunks || []) {
+    normEng(ch.en).split(/\s+/).forEach((w) => {
+      if (w.length >= 4 && !stop.has(w) && !tokens.includes(w)) tokens.push(w);
+    });
+  }
+  normEng(item.targetSpan || item.cloze).split(/\s+/).forEach((w) => {
+    if (w.length >= 4 && !stop.has(w) && !tokens.includes(w)) tokens.push(w);
+  });
+  return tokens.slice(0, 6);
+}
+
+function checkTargetWordHit(userNorm, item) {
+  if (!item.vocabEn && !item.targetSpan) return null;
+  const cands = [];
+  if (item.targetSpan) cands.push(normEng(item.targetSpan));
+  if (item.vocabEn) cands.push(...buildDictCandidates(item.vocabEn));
+  for (const c of cands) {
+    if (!c) continue;
+    if (userNorm.includes(c) || userNorm.replace(/-/g, ' ').includes(c.replace(/-/g, ' '))) return true;
+    const parts = c.split(/\s+/).filter((w) => w.length >= 4);
+    if (parts.length && parts.every((w) => userNorm.includes(w.slice(0, Math.max(4, w.length - 2))))) return true;
+  }
+  return false;
+}
+
+function gradeFullEn(userInput, item) {
+  const u = normEng(userInput);
+  if (!u) return { ok: false, empty: true, hits: [], missing: [], total: 0, targetHit: null };
+  const keys = extractKeyTokens(item);
+  const hits = keys.filter((k) => {
+    const stem = k.length > 5 ? k.slice(0, k.length - 2) : k;
+    return u.includes(k) || (stem.length >= 4 && u.includes(stem));
+  });
+  const targetHit = wtState.w2sSession ? checkTargetWordHit(u, item) : null;
+  const ratio = keys.length ? hits.length / keys.length : 1;
+  return {
+    ok: targetHit === true ? true : ratio >= 0.45,
+    hits,
+    missing: keys.filter((k) => !hits.includes(k)),
+    total: keys.length,
+    targetHit
+  };
+}
+
+function gradeDictItem(userInput, item) {
+  const u = normEng(userInput).replace(/\.{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!u) return { ok: false, empty: true };
+  const uNoHyphen = u.replace(/-/g, ' ').replace(/\s+/g, ' ').trim();
+  const cands = buildDictCandidates(item.en);
+  if (cands.includes(u) || cands.includes(uNoHyphen)) return { ok: true };
+  if (item.en.includes('...')) {
+    const pat = item.en
+      .toLowerCase()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\\\.\\\.\\\./g, '.+');
+    try {
+      if (new RegExp(`^${pat}$`).test(userInput.trim().toLowerCase())) return { ok: true };
+    } catch (e) {}
+  }
+  return { ok: false };
+}
+
+function buildClozeHint(cloze) {
+  return String(cloze || '')
+    .trim()
+    .split(/\s+/)
+    .map((w) => {
+      const m = w.match(/^([A-Za-z]+)([^A-Za-z]*)$/);
+      if (!m) return w;
+      const letters = m[1];
+      const tail = m[2] || '';
+      if (letters.length <= 2) return `${letters[0]}_${tail}`;
+      return `${letters[0]}${'·'.repeat(Math.min(letters.length - 1, 5))}(${letters.length})${tail}`;
+    })
+    .join(' ');
+}
+
+function getEn2ZhOptions(item) {
+  if (wtState.en2zhOptsMap[item.id]) return wtState.en2zhOptsMap[item.id];
+  const tr = item.en2zhTrap || {};
+  const opts = [
+    { text: tr.natural || item.zh, kind: 'natural' },
+    { text: tr.stiff, kind: 'stiff' }
+  ];
+  const extras = Array.isArray(tr.wrongOpts) ? tr.wrongOpts.slice(0, 2) : [];
+  extras.forEach((txt) => opts.push({ text: txt, kind: 'wrong' }));
+  const shuffled = shuffleArray(opts.filter((o) => o.text));
+  wtState.en2zhOptsMap[item.id] = shuffled;
+  return shuffled;
+}
+
+// No-op stub kept for router compatibility (audio intentionally removed from writing/translation view)
+function stopCet6WtPlayer() {}
+
+// ---------- Render Sub-Components ----------
+function renderPointsSection(points) {
+  if (!Array.isArray(points) || !points.length) return '';
+  return `
+    <div class="wt-section-label">${uiIcon('book', 13)} 延伸知识点精讲</div>
+    <div class="wt-points-list">
+      ${points.map((pt) => {
+        const cls = POINT_TYPE_CLS[pt.type] || 'pt-vocab';
+        return `
+          <div class="wt-point-card">
+            <div class="wt-point-head">
+              <span class="wt-point-badge ${cls}">${esc(pt.type || '知识点')}</span>
+              <span class="wt-point-title">${esc(pt.title || '')}</span>
+            </div>
+            <div class="wt-point-detail">${esc(pt.detail || '')}</div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderAiGradeCard(item, dir, userText) {
+  const aiKey = aiStateKey(item, dir);
+  const aiState = wtState.aiGrades[aiKey] || null;
+  const aiStatus = getAiStatus();
+  const chats = wtState.aiChats[aiKey] || [];
+  const askLoading = !!wtState.aiAskLoading[aiKey];
+
+  if (!aiStatus.ready) {
+    return `
+      <div class="wt-ai-card wt-ai-unconfigured">
+        <div class="wt-ai-head">
+          <span class="wt-ai-title">${uiIcon('sparkles', 15)} AI 老师逐句批改与教学</span>
+          <button class="btn btn-xs btn-primary" type="button" data-action="nav" data-to="settings">去配置 DeepSeek Key ${uiIcon('arrow-right', 12)}</button>
+        </div>
+        <div class="muted small">配置后可智能判断「译法不同但正确」，针对你的原句逐点纠错、按六级 15 分制估分，并支持当前句子内直接追问。</div>
+      </div>
+    `;
+  }
+
+  if (!aiState) {
+    if (!userText || !userText.trim()) return '';
+    return `
+      <div class="wt-ai-card wt-ai-cta-box">
+        <div class="wt-ai-head">
+          <span class="wt-ai-title">${uiIcon('sparkles', 15)} AI 老师逐句批改（${esc(aiStatus.model)}）</span>
+          <button class="btn btn-sm btn-primary" type="button" data-action="wt-ai-grade">${uiIcon('sparkles', 13)} 请 AI 老师批改我的译文</button>
+        </div>
+        <div class="muted small">会结合你的原句判断“换种说法是否算对”、定位具体语法/翻译腔问题并讲透知识点。</div>
+      </div>
+    `;
+  }
+
+  if (aiState.status === 'loading') {
+    return `
+      <div class="wt-ai-card wt-ai-loading">
+        <div class="wt-ai-head">
+          <span class="wt-ai-title">${uiIcon('sparkles', 15)} AI 老师正在逐句批改你的译文并拆解知识点…</span>
+        </div>
+        <div class="muted small">正在评估语义准确度、语法/搭配细节与六级得分点，通常只需 2–4 秒。</div>
+      </div>
+    `;
+  }
+
+  if (aiState.status === 'error') {
+    return `
+      <div class="wt-ai-card wt-ai-err">
+        <div class="wt-ai-head">
+          <span class="wt-ai-title">${uiIcon('alert-triangle', 15)} AI 批改失败</span>
+          <button class="btn btn-xs btn-primary" type="button" data-action="wt-ai-grade">重试批改</button>
+        </div>
+        <div class="small">${esc(aiState.error || '请求失败，请检查网络或 API Key')}</div>
+      </div>
+    `;
+  }
+
+  const d = aiState.data || {};
+  const vCls = d.verdict === 'correct' ? 'v-ok' : (d.verdict === 'wrong' ? 'v-bad' : 'v-mid');
+  const issues = Array.isArray(d.issues) ? d.issues : [];
+
+  return `
+    <div class="wt-ai-card">
+      <div class="wt-ai-head">
+        <div class="wt-ai-verdict-row">
+          <span class="wt-ai-verdict ${vCls}">${esc(d.verdictLabel || '批改完成')}</span>
+          <span class="wt-ai-score"><b>${d.score}</b> / 15 分</span>
+        </div>
+        <button class="btn btn-xs" type="button" data-action="wt-ai-grade">${uiIcon('refresh', 12)} 重新批改</button>
+      </div>
+
+      ${d.summary ? `<div class="wt-ai-summary">${esc(d.summary)}</div>` : ''}
+
+      ${issues.length ? `
+        <div class="wt-section-label">${uiIcon('target', 13)} 逐点批改与知识点精讲</div>
+        <div class="wt-ai-issues">
+          ${issues.map((iss) => {
+            const icls = AI_ISSUE_CLS[iss.type] || 'ai-iss-blue';
+            return `
+              <div class="wt-ai-issue">
+                <div class="wt-ai-issue-top">
+                  <span class="wt-ai-iss-badge ${icls}">${esc(iss.type)}</span>
+                  ${iss.excerpt ? `<span class="wt-ai-excerpt">${esc(iss.excerpt)}</span>` : ''}
+                  ${iss.excerpt && iss.fix ? `<span class="wt-ai-arrow">→</span>` : ''}
+                  ${iss.fix ? `<span class="wt-ai-fix">${esc(iss.fix)}</span>` : ''}
+                </div>
+                ${iss.rule ? `<div class="wt-ai-rule">${esc(iss.rule)}</div>` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
+      ${d.polished ? `
+        <div class="wt-ai-polished">
+          <div class="wt-section-label" style="margin-top:0">${uiIcon('sparkles', 12)} 基于你原句的最小改动提分版</div>
+          <div class="wt-ai-polished-txt">${esc(d.polished)}</div>
+          ${d.whyBetter ? `<div class="wt-ai-why">${esc(d.whyBetter)}</div>` : ''}
+        </div>
+      ` : ''}
+
+      <div class="wt-ai-qa">
+        <div class="wt-section-label" style="margin-top:0">${uiIcon('message', 13)} 还有疑问？直接追问 AI 老师</div>
+        <div class="wt-ai-quick-row">
+          ${AI_QUICK_QUESTIONS.map((q) => `
+            <button class="wt-ai-quick" type="button" data-action="wt-ai-quick-ask" data-q="${esc(q)}" ${askLoading ? 'disabled' : ''}>${esc(q)}</button>
+          `).join('')}
+        </div>
+        ${chats.length ? `
+          <div class="wt-ai-thread">
+            ${chats.map((m) => `
+              <div class="wt-ai-msg ${m.role === 'user' ? 'is-user' : 'is-ai'}">
+                <span class="wt-ai-msg-role">${m.role === 'user' ? '我' : 'AI'}</span>
+                <div class="wt-ai-msg-body">${esc(m.text)}</div>
+              </div>
+            `).join('')}
+            ${askLoading ? `<div class="wt-ai-msg is-ai"><span class="wt-ai-msg-role">AI</span><div class="wt-ai-msg-body muted">正在思考解答…</div></div>` : ''}
+          </div>
+        ` : (askLoading ? `<div class="wt-ai-thread"><div class="wt-ai-msg is-ai"><span class="wt-ai-msg-role">AI</span><div class="wt-ai-msg-body muted">正在思考解答…</div></div></div>` : '')}
+        <div class="wt-ai-ask-row">
+          <input class="wt-ai-ask-in" id="wtAiAskInput" type="text" placeholder="例如：这里能用 because 吗？换这个词会扣分吗？" ${askLoading ? 'disabled' : ''}>
+          <button class="btn btn-sm btn-primary" type="button" data-action="wt-ai-ask" ${askLoading ? 'disabled' : ''}>${askLoading ? '回复中…' : '发送追问'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTakeawayCard(item, dir) {
+  const saved = isSaved(item.id);
+  const up = item.upgrade || {};
+  const tr = item.en2zhTrap || {};
+  const chunks = Array.isArray(item.chunks) ? item.chunks : [];
+
+  return `
+    <div class="wt-takeaway">
+      <div class="wt-takeaway-head">
+        <span class="wt-takeaway-title">${uiIcon('sparkles', 15)} 做完必学 · ${dir === 'en2zh' ? '去翻译腔与深度精讲' : '高分升级与深度精讲'}</span>
+        <button class="btn btn-xs ${saved ? 'wt-star-btn on' : 'wt-star-btn'}" type="button" data-action="wt-toggle-save" data-id="${esc(item.id)}">
+          ${uiIcon(saved ? 'star-fill' : 'star', 13)} ${saved ? '已收藏金句' : '收藏进金句本'}
+        </button>
+      </div>
+
+      ${dir === 'zh2en' ? `
+        <div class="wt-upgrade-box">
+          <div class="wt-up-row">
+            <span class="wt-up-badge plain">普通表达</span>
+            <span class="wt-up-text plain">${esc(up.plain || '')}</span>
+          </div>
+          <div class="wt-up-arrow" aria-hidden="true">${uiIcon('arrow-right', 14)}</div>
+          <div class="wt-up-row">
+            <span class="wt-up-badge pro">六级高分</span>
+            <span class="wt-up-text pro">${esc(up.pro || '')}</span>
+          </div>
+          ${up.why ? `<div class="wt-up-why">${esc(up.why)}</div>` : ''}
+        </div>
+      ` : `
+        <div class="wt-upgrade-box">
+          <div class="wt-up-row">
+            <span class="wt-up-badge plain">直译翻译腔</span>
+            <span class="wt-up-text plain">${esc(tr.stiff || '')}</span>
+          </div>
+          <div class="wt-up-arrow" aria-hidden="true">${uiIcon('arrow-right', 14)}</div>
+          <div class="wt-up-row">
+            <span class="wt-up-badge pro">地道中文</span>
+            <span class="wt-up-text pro">${esc(tr.natural || item.zh)}</span>
+          </div>
+          ${tr.tip ? `<div class="wt-up-why">${uiIcon('lightbulb', 13)} ${esc(tr.tip)}</div>` : ''}
+        </div>
+      `}
+
+      ${renderPointsSection(item.points)}
+
+      ${chunks.length ? `
+        <div class="wt-section-label">核心表达语块</div>
+        <div class="wt-chunks">
+          ${chunks.map((c) => `
+            <span class="wt-chunk-pill">
+              <span class="wt-chunk-en">${esc(c.en)}</span>
+              <span class="wt-chunk-zh">${esc(c.zh)}</span>
+            </span>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      <div class="wt-meta-grid">
+        ${item.frame ? `
+          <div class="wt-meta-box">
+            <div class="wt-section-label">${uiIcon('layers', 13)} 万能套用模板</div>
+            <div class="wt-frame-text">${esc(item.frame)}</div>
+          </div>
+        ` : ''}
+        ${item.note ? `
+          <div class="wt-meta-box">
+            <div class="wt-section-label">${uiIcon('lightbulb', 13)} 考点小结</div>
+            <div class="wt-note-text">${esc(item.note)}</div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderW2sBanner() {
+  const s = wtState.w2sSession;
+  if (!s) return '';
+  return `
+    <div class="wt-w2s-banner">
+      <div class="wt-w2s-banner-info">
+        <div class="wt-w2s-banner-title">${uiIcon('link', 14)} 词→句联动整句特训：${esc(s.label)}（共 ${s.items.length} 词）</div>
+        <div class="muted small">切换下方「汉译英 / 英译汉」即可用同一批词双向整句练习。</div>
+      </div>
+      <div class="wt-w2s-banner-ops">
+        ${wtState.dir === 'zh2en' ? `
+          <button class="btn btn-xs" type="button" data-action="wt-w2s-toggle-en">
+            ${uiIcon(s.hideTargetEn ? 'eye' : 'eye-off', 13)} ${s.hideTargetEn ? '显示目标英文' : '隐藏目标英文'}
+          </button>
+        ` : ''}
+        <button class="btn btn-xs" type="button" data-action="wt-w2s-back">${uiIcon('arrow-left', 13)} 返回词表</button>
+        <button class="btn btn-xs" type="button" data-action="wt-w2s-exit">${uiIcon('x', 13)} 退出联动</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderDirectionBar() {
+  return `
+    <div class="wt-dir-bar">
+      <div class="seg wt-dir-seg" role="group" aria-label="翻译方向">
+        <button class="seg-btn ${wtState.dir === 'zh2en' ? 'active' : ''}" type="button" data-action="wt-dir" data-dir="zh2en">
+          ${uiIcon('edit', 14)} 汉译英（中 → 英）
+        </button>
+        <button class="seg-btn ${wtState.dir === 'en2zh' ? 'active' : ''}" type="button" data-action="wt-dir" data-dir="en2zh">
+          ${uiIcon('globe', 14)} 英译汉（英 → 中）
+        </button>
+      </div>
+      <div class="wt-ctrl-right">
+        <div class="seg seg-compact" title="默认整句翻译；也可切换辅助训练模式">
+          ${wtState.dir === 'zh2en' ? `
+            <button class="seg-btn ${wtState.zh2enMode === 'full' ? 'active' : ''}" type="button" data-action="wt-zmode" data-mode="full">整句翻译</button>
+            <button class="seg-btn ${wtState.zh2enMode === 'cloze' ? 'active' : ''}" type="button" data-action="wt-zmode" data-mode="cloze">核心词挖空</button>
+          ` : `
+            <button class="seg-btn ${wtState.en2zhMode === 'full' ? 'active' : ''}" type="button" data-action="wt-emode" data-mode="full">整句翻译</button>
+            <button class="seg-btn ${wtState.en2zhMode === 'choice' ? 'active' : ''}" type="button" data-action="wt-emode" data-mode="choice">四选一避坑</button>
+          `}
+        </div>
+        <button class="btn btn-xs" type="button" data-action="wt-order">
+          ${uiIcon('repeat', 13)} ${wtState.orderMode === 'shuffle' ? '已乱序' : '顺序'}
+        </button>
+        ${wtState.dir === 'zh2en' && wtState.zh2enMode === 'cloze' ? `
+          <button class="btn btn-xs ${wtState.showHint ? 'wt-hint-on' : ''}" type="button" data-action="wt-toggle-hint">
+            ${uiIcon('lightbulb', 13)} 提示${wtState.showHint ? '开' : '关'}
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderScopeBar(data) {
+  const st = loadStats();
+  const wrongCnt = Object.keys(st.wrong).length;
+  const savedCnt = loadSaved().length;
+  const themes = data.themes || [];
+  const themeSentCnt = data.themeSentences || themes.reduce((a, t) => a + (t.items?.length || 0), 0);
+  const activeTheme = !wtState.w2sSession ? themes.find((t) => t.id === wtState.themeId) : null;
+
+  return `
+    <div class="wt-scope-bar">
+      <div class="wt-theme-pills" role="tablist" aria-label="写译主题筛选">
+        ${themes.map((t) => `
+          <button class="wt-pill ${!wtState.w2sSession && wtState.themeId === t.id ? 'active' : ''}" type="button" data-action="wt-theme" data-theme="${esc(t.id)}">
+            ${esc(t.num)}. ${esc(t.shortTitle)}
+          </button>
+        `).join('')}
+        <button class="wt-pill ${!wtState.w2sSession && wtState.themeId === '__all__' ? 'active' : ''}" type="button" data-action="wt-theme" data-theme="__all__">全部 (${themeSentCnt})</button>
+        <button class="wt-pill ${!wtState.w2sSession && wtState.themeId === '__wrong__' ? 'active' : ''}" type="button" data-action="wt-theme" data-theme="__wrong__">待巩固 (${wrongCnt})</button>
+        <button class="wt-pill ${!wtState.w2sSession && wtState.themeId === '__saved__' ? 'active' : ''}" type="button" data-action="wt-theme" data-theme="__saved__">金句 (${savedCnt})</button>
+      </div>
+      ${activeTheme && activeTheme.examTrend ? `
+        <div class="wt-trend-banner">${uiIcon('target', 13)} <span>${esc(activeTheme.examTrend)}</span></div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function renderTargetWordPill(item, revealed, hideEn) {
+  if (!item.vocabNum) return '';
+  if (hideEn && !revealed) {
+    return `<div class="wt-target-word-pill">${uiIcon('target', 13)} 本句目标词 <b>#${item.vocabNum}</b>：<span>${esc(item.vocabZh || '')}</span></div>`;
+  }
+  return `<div class="wt-target-word-pill revealed">${uiIcon('target', 13)} 本句目标词 <b>#${item.vocabNum}</b>：<code>${esc(item.vocabEn || '')}</code>（${esc(item.vocabZh || '')}）</div>`;
+}
+
+function renderPractice(data) {
+  const deck = ensureDeck(data);
+  const isZh2En = wtState.dir === 'zh2en';
+
+  if (!deck.length) {
+    return `
+      ${renderW2sBanner()}
+      ${renderScopeBar(data)}
+      ${renderDirectionBar()}
+      <div class="wt-card wt-empty">
+        <div style="font-weight:750;margin-bottom:6px">${wtState.themeId === '__wrong__' ? '当前没有待巩固错句' : '当前筛选下暂无句子'}</div>
+        <div class="muted small" style="margin-bottom:12px">切换其他主题，或到「800词真题词表」挑选词组发起整句翻译特训。</div>
+        <button class="btn btn-primary btn-sm" type="button" data-action="wt-theme" data-theme="wt_1">回到主题 1 练习</button>
+      </div>
+    `;
+  }
+
+  const idx = Math.max(0, Math.min(wtState.idx, deck.length - 1));
+  wtState.idx = idx;
+  const item = deck[idx];
+  const rKey = itemResultKey(item);
+  const saved = isSaved(item.id);
+  const pct = Math.round(((idx + 1) / deck.length) * 100);
+  const isW2s = !!wtState.w2sSession;
+
+  if (isZh2En) {
+    const res = wtState.zh2enResult[rKey] || null;
+    const isFull = wtState.zh2enMode === 'full';
+    const hideTargetEn = isW2s ? !!wtState.w2sSession.hideTargetEn : false;
+
+    let clozeHtml = '';
+    if (!isFull) {
+      const pos = item.en.indexOf(item.cloze);
+      const before = pos >= 0 ? item.en.slice(0, pos) : item.en;
+      const after = pos >= 0 ? item.en.slice(pos + item.cloze.length) : '';
+      const blankLen = Math.max(10, Math.min(34, item.cloze.length + 3));
+      if (res) {
+        clozeHtml = `<p class="wt-en-sentence">${esc(before)}<span class="wt-cloze-ans ${res.ok ? 'ok' : 'bad'}">${esc(item.cloze)}</span>${esc(after)}</p>`;
+      } else {
+        clozeHtml = `
+          <p class="wt-en-sentence wt-cloze-wrap">
+            ${esc(before)}<input class="wt-cloze-input" id="wtClozeInput" type="text" autocomplete="off" spellcheck="false" style="width:${blankLen}ch" placeholder="${wtState.showHint ? esc(buildClozeHint(item.cloze)) : '填入目标表达'}" />${esc(after)}
+          </p>
+        `;
+      }
+    }
+
+    return `
+      ${renderW2sBanner()}
+      ${renderScopeBar(data)}
+      ${renderDirectionBar()}
+
+      <div class="wt-card">
+        <div class="wt-card-top">
+          <div class="wt-card-badges">
+            <span class="wt-badge-num">${idx + 1} / ${deck.length}</span>
+            <span class="tag tag-blue">${esc(item.themeTitle || '')}</span>
+            <span class="tag">${esc(item.tag)}</span>
+          </div>
+          <div class="wt-card-actions-top">
+            <button class="btn btn-xs wt-star-btn ${saved ? 'on' : ''}" type="button" data-action="wt-toggle-save" data-id="${esc(item.id)}" title="收藏金句 (S)">${uiIcon(saved ? 'star-fill' : 'star', 13)} ${saved ? '已收藏' : '收藏'}</button>
+          </div>
+        </div>
+
+        <div class="wt-progress"><div class="wt-progress-bar" style="width:${pct}%"></div></div>
+
+        ${isW2s ? renderTargetWordPill(item, !!res, hideTargetEn) : ''}
+
+        <div class="wt-prompt-label">${isFull ? '整句汉译英：请将下面这句中文完整翻译为地道六级英语' : '核心词挖空（辅助模式）：填入括号处高分英文表达'}</div>
+        <div class="wt-zh-prompt">${esc(item.zh)}</div>
+
+        ${isFull ? `
+          ${!res ? `
+            <textarea class="wt-textarea" id="wtFullInput" rows="3" placeholder="在这里写下你的完整英文译句（也可在脑中构思好，直接点「直接看范文与精讲」核对）…"></textarea>
+            <div class="wt-btn-row">
+              <button class="btn btn-primary" type="button" data-action="wt-check-full">提交对照与精讲</button>
+              <button class="btn" type="button" data-action="wt-reveal-full">直接看范文与精讲</button>
+            </div>
+          ` : `
+            ${res.input ? `<div class="wt-user-draft"><div class="wt-section-label">你的整句译文</div><div>${esc(res.input)}</div></div>` : ''}
+            <div class="wt-result-banner ${res.ok ? 'ok' : 'info'}">
+              <div class="wt-result-title">
+                ${res.targetHit === true ? `目标词已成功写入句中 ✓` : (res.targetHit === false ? `提示：参考范文使用了目标词「${esc(item.targetSpan || item.vocabEn || '')}」` : (res.total ? `核心表达命中 ${res.hits.length} / ${res.total}` : '参考范文与延伸知识点已展开'))}
+              </div>
+              ${res.hits && res.hits.length ? `<div class="small">已命中：${res.hits.map((w) => `<span class="wt-hit-chip">${esc(w)}</span>`).join(' ')}</div>` : ''}
+              ${res.missing && res.missing.length ? `<div class="small" style="margin-top:4px">建议留意：${res.missing.map((w) => `<span class="wt-miss-chip">${esc(w)}</span>`).join(' ')}</div>` : ''}
+            </div>
+            <div class="wt-ref-box">
+              <div class="wt-section-label">六级高分参考整句</div>
+              <div class="wt-en-sentence">${item.targetSpan ? highlightSpan(item.en, item.targetSpan) : esc(item.en)}</div>
+            </div>
+            ${renderAiGradeCard(item, 'zh2en', res.input || '')}
+            ${renderTakeawayCard(item, 'zh2en')}
+          `}
+        ` : `
+          ${clozeHtml}
+          ${wtState.showHint && !res ? `<div class="wt-hint-line">${uiIcon('lightbulb', 13)} 提示：目标为 <b>${esc(item.cloze.trim().split(/\s+/).length)}</b> 个词（${esc(buildClozeHint(item.cloze))}）</div>` : ''}
+          ${!res ? `
+            <div class="wt-btn-row">
+              <button class="btn btn-primary" type="button" data-action="wt-check-cloze">核对答案 (Enter)</button>
+              <button class="btn" type="button" data-action="wt-reveal-cloze">直接看范文与精讲</button>
+            </div>
+          ` : `
+            <div class="wt-result-banner ${res.ok ? 'ok' : 'bad'}">
+              <div class="wt-result-title">${res.ok ? (res.inflectionNote ? `回答正确！目标词命中（句中规范形式为「${esc(res.inflectionNote)}」）` : '回答正确！表达精准地道') : `再记一遍：参考表达为「${esc(item.cloze)}」`}</div>
+              ${!res.ok && res.input ? `<div class="small">你的作答：<code>${esc(res.input)}</code></div>` : ''}
+            </div>
+            ${renderTakeawayCard(item, 'zh2en')}
+          `}
+        `}
+
+        <div class="wt-nav-row">
+          <button class="btn btn-sm" type="button" data-action="wt-prev" ${idx === 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 14)} 上一句</button>
+          <span class="muted small">第 ${idx + 1} / ${deck.length} 句</span>
+          <button class="btn btn-sm btn-primary" type="button" data-action="wt-next" ${idx >= deck.length - 1 ? 'disabled' : ''}>下一句 ${uiIcon('chevron-right', 14)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // EN -> ZH
+  const res = wtState.en2zhResult[rKey] || null;
+  const isFull = wtState.en2zhMode === 'full';
+  const opts = isFull ? [] : getEn2ZhOptions(item);
+
+  return `
+    ${renderW2sBanner()}
+    ${renderScopeBar(data)}
+    ${renderDirectionBar()}
+
+    <div class="wt-card">
+      <div class="wt-card-top">
+        <div class="wt-card-badges">
+          <span class="wt-badge-num">${idx + 1} / ${deck.length}</span>
+          <span class="tag tag-blue">${esc(item.themeTitle || '')}</span>
+          <span class="tag">${esc(item.tag)}</span>
+        </div>
+        <div class="wt-card-actions-top">
+          <button class="btn btn-xs wt-star-btn ${saved ? 'on' : ''}" type="button" data-action="wt-toggle-save" data-id="${esc(item.id)}" title="收藏金句 (S)">${uiIcon(saved ? 'star-fill' : 'star', 13)} ${saved ? '已收藏' : '收藏'}</button>
+        </div>
+      </div>
+
+      <div class="wt-progress"><div class="wt-progress-bar" style="width:${pct}%"></div></div>
+
+      ${isW2s ? renderTargetWordPill(item, true, false) : ''}
+
+      <div class="wt-prompt-label">${isFull ? '整句英译汉：请将下面这句英文完整意译为自然流畅的中文' : '四选一避坑（辅助模式）：选出最地道、最无翻译腔的中文译文'}</div>
+      <div class="wt-en-prompt">${item.targetSpan ? highlightSpan(item.en, item.targetSpan) : esc(item.en)}</div>
+
+      ${isFull ? `
+        ${!res ? `
+          <textarea class="wt-textarea" id="wtEn2ZhInput" rows="3" placeholder="在这里写下你的完整中文译文，注意拆句与语序调整，避免逐字硬译…"></textarea>
+          <div class="wt-btn-row">
+            <button class="btn btn-primary" type="button" data-action="wt-check-en2zh-full">提交对照与精讲</button>
+            <button class="btn" type="button" data-action="wt-reveal-en2zh-full">直接看地道译文</button>
+          </div>
+        ` : `
+          ${res.input ? `<div class="wt-user-draft"><div class="wt-section-label">你的中文译文</div><div>${esc(res.input)}</div></div>` : ''}
+          <div class="wt-ref-box">
+            <div class="wt-section-label">参考地道中文译文</div>
+            <div class="wt-zh-ref">${esc((item.en2zhTrap && item.en2zhTrap.natural) || item.zh)}</div>
+          </div>
+          ${renderAiGradeCard(item, 'en2zh', res.input || '')}
+          ${renderTakeawayCard(item, 'en2zh')}
+        `}
+      ` : `
+        <div class="wt-opt-list">
+          ${opts.map((opt, oi) => {
+            let cls = 'wt-opt';
+            let tagHtml = '';
+            if (res) {
+              if (opt.kind === 'natural') { cls += ' is-correct'; tagHtml = '<span class="wt-opt-tag ok">地道佳译</span>'; }
+              else if (res.picked === oi) {
+                cls += ' is-wrong';
+                tagHtml = opt.kind === 'stiff'
+                  ? '<span class="wt-opt-tag bad">翻译腔陷阱</span>'
+                  : '<span class="wt-opt-tag bad">逻辑有误</span>';
+              } else if (opt.kind === 'stiff') {
+                tagHtml = '<span class="wt-opt-tag warn">翻译腔</span>';
+              }
+            }
+            return `
+              <button class="${cls}" type="button" data-action="wt-pick-en2zh" data-idx="${oi}" ${res ? 'disabled' : ''}>
+                <span class="wt-opt-letter">${String.fromCharCode(65 + oi)}</span>
+                <span class="wt-opt-text">${esc(opt.text)}</span>
+                ${tagHtml}
+              </button>
+            `;
+          }).join('')}
+        </div>
+        ${res ? `
+          <div class="wt-result-banner ${res.ok ? 'ok' : 'bad'}">
+            <div class="wt-result-title">${res.ok ? '判断准确！成功避开直译翻译腔' : (res.pickedKind === 'stiff' ? '踩到了直译翻译腔陷阱，对照下方精讲升级语感' : '理解有偏差，看看地道译法与知识点')}</div>
+          </div>
+          ${renderTakeawayCard(item, 'en2zh')}
+        ` : ''}
+      `}
+
+      <div class="wt-nav-row">
+        <button class="btn btn-sm" type="button" data-action="wt-prev" ${idx === 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 14)} 上一句</button>
+        <span class="muted small">第 ${idx + 1} / ${deck.length} 句</span>
+        <button class="btn btn-sm btn-primary" type="button" data-action="wt-next" ${idx >= deck.length - 1 ? 'disabled' : ''}>下一句 ${uiIcon('chevron-right', 14)}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderInlineSentenceBlock(data, item) {
+  if (!item || !item.sentId) return '';
+  const sent = getSentenceById(data, item.sentId);
+  if (!sent) return '';
+  return `
+    <div class="wt-inline-sent">
+      <div class="wt-inline-sent-head">
+        <span class="wt-inline-sent-label">${uiIcon('link', 13)} 对应六级例句（#${item.num}）</span>
+        <div class="wt-card-actions-top">
+          <button class="btn btn-xs btn-primary" type="button" data-action="wt-launch-single-w2s" data-num="${item.num}" data-dir="zh2en">整句汉译英</button>
+          <button class="btn btn-xs" type="button" data-action="wt-launch-single-w2s" data-num="${item.num}" data-dir="en2zh">整句英译汉</button>
+        </div>
+      </div>
+      <div class="wt-inline-sent-en">${highlightSpan(sent.en, item.span)}</div>
+      <div class="wt-inline-sent-zh">${esc(sent.zh)}</div>
+    </div>
+  `;
+}
+
+function renderW2sActionBar(pool, ds) {
+  const studiedCnt = wtState.sessionStudiedNums.length;
+  const selectedCnt = Object.keys(wtState.selectedNums).filter((k) => wtState.selectedNums[k]).length;
+  const wrongInPool = pool.filter((it) => ds.wrong[it.num]).length;
+
+  return `
+    <div class="wt-w2s-bar">
+      <div class="wt-w2s-bar-info">
+        <span class="wt-w2s-bar-title">${uiIcon('link', 15)} 词→句联动整句练习</span>
+        <span class="muted small">本组 <b>${pool.length}</b> 词 · 800/800 已全量绑定六级单句${studiedCnt ? ` · 刚背过 <b>${studiedCnt}</b> 词` : ''}${selectedCnt ? ` · 已勾选 <b>${selectedCnt}</b> 词` : ''}</span>
+      </div>
+      <div class="wt-w2s-bar-btns">
+        ${selectedCnt > 0 ? `
+          <button class="btn btn-xs btn-primary" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="selected">用已选 ${selectedCnt} 词练汉译英</button>
+          <button class="btn btn-xs" type="button" data-action="wt-launch-w2s" data-dir="en2zh" data-subset="selected">英译汉</button>
+        ` : ''}
+        ${studiedCnt > 0 ? `
+          <button class="btn btn-xs btn-primary" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="studied">用刚背过的 ${studiedCnt} 词练整句</button>
+        ` : ''}
+        ${pool.length > 0 ? `
+          <button class="btn btn-xs ${!selectedCnt && !studiedCnt ? 'btn-primary' : ''}" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="all">练本组 ${pool.length} 词汉译英</button>
+          <button class="btn btn-xs" type="button" data-action="wt-launch-w2s" data-dir="en2zh" data-subset="all">练本组英译汉</button>
+        ` : ''}
+        ${wrongInPool > 0 ? `<button class="btn btn-xs wt-btn-warn" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="wrong">错词练句 (${wrongInPool})</button>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderVocab800(data) {
+  const mods = getDictModules(data);
+  const allItems = getAllDictItems(data);
+  const ds = loadDictStore();
+  const wrongCnt = Object.keys(ds.wrong).length;
+  const cet6Cnt = allItems.filter((x) => x.origin === 'cet6').length;
+  const writingCnt = allItems.filter((x) => x.modGroup === 'writing').length;
+  const transCnt = allItems.filter((x) => x.modGroup === 'translation').length;
+  const okCnt = Object.values(ds.done).filter((x) => x.last).length;
+
+  const scopeItems = getDictScopeItems(data);
+  const pool = getDictPool(data);
+  const deck = ensureDictDeck(data);
+  const curLabel = getDictGroupLabel(data);
+  const size = parseInt(wtState.dictGroupSize, 10) || 0;
+  const maxGroups = size > 0 ? Math.max(1, Math.ceil(scopeItems.length / size)) : 1;
+
+  const scopeBar = `
+    <div class="wt-scope-bar">
+      <div class="wt-theme-pills" role="tablist" aria-label="真题词表总分类">
+        <button class="wt-pill ${wtState.dictScope === '__all__' ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="__all__">全部 (${allItems.length})</button>
+        <button class="wt-pill ${wtState.dictScope === '__writing__' ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="__writing__">写作篇 (${writingCnt})</button>
+        <button class="wt-pill ${wtState.dictScope === '__translation__' ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="__translation__">翻译篇 (${transCnt})</button>
+        <button class="wt-pill ${wtState.dictScope === '__cet6__' ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="__cet6__">六级真题补录 (${cet6Cnt})</button>
+        <button class="wt-pill ${wtState.dictScope === '__wrong__' ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="__wrong__">错词本 (${wrongCnt})</button>
+      </div>
+      <div class="wt-theme-pills" style="margin-top:6px" aria-label="10 大版块">
+        ${mods.map((m) => `
+          <button class="wt-pill wt-pill-sub ${wtState.dictScope === m.id ? 'active' : ''}" type="button" data-action="wt-dict-scope" data-scope="${esc(m.id)}">
+            ${esc(m.short)} (${m.items.length})
+          </button>
+        `).join('')}
+      </div>
+      <div class="wt-size-bar">
+        <div class="wt-size-left">
+          <span class="muted small">每组词数：</span>
+          <input class="wt-range-in" id="wtGroupSizeIn" type="number" min="1" max="800" value="${size > 0 ? size : ''}" placeholder="全部">
+          <button class="btn btn-xs" type="button" data-action="wt-group-size-apply">应用</button>
+          ${GROUP_SIZE_PRESETS.map((p) => `
+            <button class="wt-pill wt-pill-sub ${size === p.val ? 'active' : ''}" type="button" data-action="wt-group-size" data-size="${p.val}">${p.label}</button>
+          `).join('')}
+        </div>
+        ${size > 0 && scopeItems.length > size ? `
+          <div class="wt-size-pager">
+            <button class="btn btn-xs" type="button" data-action="wt-group-step" data-delta="-1" ${wtState.dictGroupIdx === 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 13)} 上一组</button>
+            <span class="muted small">第 ${wtState.dictGroupIdx + 1}/${maxGroups} 组</span>
+            <button class="btn btn-xs" type="button" data-action="wt-group-step" data-delta="1" ${wtState.dictGroupIdx >= maxGroups - 1 ? 'disabled' : ''}>下一组 ${uiIcon('chevron-right', 13)}</button>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+
+  const w2sBar = renderW2sActionBar(pool, ds);
+
+  const ctrlBar = `
+    <div class="wt-ctrl-row">
+      <div class="seg seg-compact">
+        <button class="seg-btn ${wtState.dictMode === 'list' ? 'active' : ''}" type="button" data-action="wt-dict-mode" data-mode="list">速览与勾选 (${pool.length})</button>
+        <button class="seg-btn ${wtState.dictMode === 'quiz' ? 'active' : ''}" type="button" data-action="wt-dict-mode" data-mode="quiz">默写模式</button>
+      </div>
+      <div class="wt-ctrl-right">
+        <span class="tag tag-green">已过关 ${okCnt}/800</span>
+        ${wtState.dictMode === 'list' ? `
+          <button class="btn btn-xs" type="button" data-action="wt-select-group">${uiIcon('check-square', 13)} 勾选本组</button>
+          ${Object.keys(wtState.selectedNums).some((k) => wtState.selectedNums[k]) ? `<button class="btn btn-xs" type="button" data-action="wt-clear-select">清空勾选</button>` : ''}
+          <button class="btn btn-xs" type="button" data-action="wt-dict-expand-all">${uiIcon(wtState.dictExpandAll ? 'eye-off' : 'eye', 13)} ${wtState.dictExpandAll ? '收起例句' : '展开例句'}</button>
+        ` : `
+          <button class="btn btn-xs" type="button" data-action="wt-dict-order">${uiIcon('repeat', 13)} ${wtState.dictOrder === 'shuffle' ? '已乱序' : '顺序'}</button>
+          <button class="btn btn-xs ${wtState.dictHint ? 'wt-hint-on' : ''}" type="button" data-action="wt-dict-hint">${uiIcon('lightbulb', 13)} 提示${wtState.dictHint ? '开' : '关'}</button>
+        `}
+      </div>
+    </div>
+  `;
+
+  if (wtState.dictMode === 'list') {
+    const q = wtState.dictSearch.trim().toLowerCase();
+    const filtered = q
+      ? pool.filter((it) => it.en.toLowerCase().includes(q) || it.zh.toLowerCase().includes(q))
+      : pool;
+    return `
+      ${scopeBar}
+      ${w2sBar}
+      ${ctrlBar}
+      <div class="wt-card">
+        <div class="wt-list-head">
+          <div>
+            <div style="font-weight:750">${esc(curLabel)}</div>
+            <div class="muted small">勾选任意单词即可一键整句互译；点「例句」可直接预览绑定句子</div>
+          </div>
+          <input class="wt-search-in" id="wtDictSearch" type="search" value="${esc(wtState.dictSearch)}" placeholder="搜索英文或中文…">
+        </div>
+        ${filtered.length ? `
+          <div class="wt-word-table">
+            ${filtered.map((it) => {
+              const st = ds.done[it.num];
+              const isW = !!ds.wrong[it.num];
+              const checked = !!wtState.selectedNums[it.num];
+              const expanded = wtState.dictExpandAll || !!wtState.dictExpanded[it.num];
+              const sent = expanded ? getSentenceById(data, it.sentId) : null;
+              return `
+                <div class="wt-word-item ${isW ? 'is-wrong' : (st && st.last ? 'is-ok' : '')} ${checked ? 'is-selected' : ''}">
+                  <div class="wt-word-row">
+                    <label class="wt-check-wrap" title="勾选加入整句练习">
+                      <input class="wt-word-check" type="checkbox" data-num="${it.num}" ${checked ? 'checked' : ''}>
+                      <span class="wt-word-num">#${it.num}</span>
+                    </label>
+                    <span class="wt-word-en">
+                      ${esc(it.en)}
+                      ${it.origin === 'cet6' ? '<span class="wt-origin-badge">真题</span>' : ''}
+                    </span>
+                    <span class="wt-word-zh">${esc(it.zh)}</span>
+                    <span class="wt-word-ops">
+                      ${isW ? '<span class="tag tag-red">错</span>' : (st && st.last ? '<span class="tag tag-green">✓</span>' : '')}
+                      <button class="btn btn-xs wt-sent-toggle ${expanded ? 'on' : ''}" type="button" data-action="wt-dict-toggle-sent" data-num="${it.num}">${expanded ? '收起' : '例句'}</button>
+                    </span>
+                  </div>
+                  ${expanded && sent ? `
+                    <div class="wt-word-sent-exp">
+                      <div class="wt-inline-sent-en">${highlightSpan(sent.en, it.span)}</div>
+                      <div class="wt-inline-sent-zh">${esc(sent.zh)}</div>
+                      <div class="wt-word-sent-ops">
+                        <button class="btn btn-xs btn-primary" type="button" data-action="wt-launch-single-w2s" data-num="${it.num}" data-dir="zh2en">整句汉译英</button>
+                        <button class="btn btn-xs" type="button" data-action="wt-launch-single-w2s" data-num="${it.num}" data-dir="en2zh">整句英译汉</button>
+                      </div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : `<div class="wt-empty muted">没有匹配的词条</div>`}
+      </div>
+    `;
+  }
+
+  // Quiz mode
+  if (!deck.length) {
+    return `
+      ${scopeBar}
+      ${ctrlBar}
+      <div class="wt-card wt-empty">
+        <div style="font-weight:750;margin-bottom:6px">${wtState.dictScope === '__wrong__' ? '恭喜！错词本已经清空' : '当前版块暂无词条'}</div>
+        <button class="btn btn-primary btn-sm" type="button" data-action="wt-dict-scope" data-scope="w1">回到 W1 论证衔接</button>
+      </div>
+    `;
+  }
+
+  const idx = Math.max(0, Math.min(wtState.dictIdx, deck.length - 1));
+  wtState.dictIdx = idx;
+  const item = deck[idx];
+  const fb = wtState.dictFeedback;
+  const pct = Math.round(((idx + 1) / deck.length) * 100);
+
+  return `
+    ${scopeBar}
+    ${w2sBar}
+    ${ctrlBar}
+    <div class="wt-card wt-dict-card">
+      <div class="wt-card-top">
+        <div class="wt-card-badges">
+          <span class="wt-badge-num">#${item.num} · ${idx + 1}/${deck.length}</span>
+          <span class="tag tag-blue">${esc(item.modShort || '')}</span>
+          ${item.origin === 'cet6' ? '<span class="wt-origin-badge">真题补录</span>' : ''}
+          ${ds.wrong[item.num] ? '<span class="tag tag-red">曾答错</span>' : ''}
+        </div>
+        ${wtState.sessionStudiedNums.length ? `<button class="btn btn-xs btn-primary" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="studied">用刚背过的 ${wtState.sessionStudiedNums.length} 词练整句</button>` : ''}
+      </div>
+      <div class="wt-progress"><div class="wt-progress-bar" style="width:${pct}%"></div></div>
+
+      <div class="wt-prompt-label">请默写对应的英文词 / 高频搭配：</div>
+      <div class="wt-dict-zh">${esc(item.zh)}</div>
+      ${wtState.dictHint && !fb ? `<div class="wt-hint-line">${uiIcon('lightbulb', 13)} 首字母提示：<b>${esc(buildClozeHint(item.en))}</b></div>` : ''}
+
+      ${!fb ? `
+        <input class="wt-dict-input" id="wtDictInput" type="text" autocomplete="off" spellcheck="false" placeholder="输入英文后按 Enter 核对">
+        <div class="wt-btn-row" style="justify-content:center">
+          <button class="btn btn-primary" type="button" data-action="wt-dict-check">核对拼写 (Enter)</button>
+          <button class="btn" type="button" data-action="wt-dict-skip">不会，看答案</button>
+        </div>
+      ` : `
+        <div class="wt-result-banner ${fb.ok ? 'ok' : 'bad'}">
+          <div class="wt-result-title">${fb.ok ? '拼写正确！已标记过关' : '记住正确拼写（已加入错词本）'}</div>
+          <div class="wt-dict-answer">${esc(item.en)}</div>
+          ${!fb.ok && fb.input ? `<div class="small">你的输入：<code>${esc(fb.input)}</code></div>` : ''}
+        </div>
+        ${renderInlineSentenceBlock(data, item)}
+        <div class="wt-btn-row" style="justify-content:center">
+          <button class="btn btn-primary" type="button" data-action="wt-dict-next">下一词 (Enter) ${uiIcon('chevron-right', 14)}</button>
+          ${wtState.sessionStudiedNums.length >= 2 ? `<button class="btn" type="button" data-action="wt-launch-w2s" data-dir="zh2en" data-subset="studied">拿这 ${wtState.sessionStudiedNums.length} 词练整句</button>` : ''}
+        </div>
+      `}
+
+      <div class="wt-nav-row">
+        <button class="btn btn-sm" type="button" data-action="wt-dict-prev" ${idx === 0 ? 'disabled' : ''}>${uiIcon('chevron-left', 14)} 上一词</button>
+        <button class="btn btn-sm" type="button" data-action="wt-dict-reset-group">${uiIcon('refresh', 13)} 重置本组</button>
+        <button class="btn btn-sm" type="button" data-action="wt-dict-next" ${idx >= deck.length - 1 ? 'disabled' : ''}>下一词 ${uiIcon('chevron-right', 14)}</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderSaved(data) {
+  const savedIds = loadSaved();
+  const map = getAllSentenceMap(data);
+  const items = savedIds.map((id) => map[id]).filter(Boolean);
+  const themeKeys = Array.from(new Set(items.map((it) => it.themeId)));
+  const shown = wtState.savedFilter === '__all__'
+    ? items
+    : items.filter((it) => it.themeId === wtState.savedFilter);
+
+  if (!items.length) {
+    return `
+      <div class="wt-card wt-empty">
+        <div style="font-size:17px;font-weight:750;margin-bottom:6px">我的金句本还是空的</div>
+        <div class="muted small" style="margin-bottom:14px">在「整句写译特训」中点击 <b>收藏进金句本</b>，高分表达、延伸知识点和万能模板都会汇总在这里。</div>
+        <button class="btn btn-primary btn-sm" type="button" data-action="wt-tab" data-tab="practice">去练整句并收藏</button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="wt-scope-bar">
+      <div class="wt-saved-top">
+        <div class="wt-theme-pills">
+          <button class="wt-pill ${wtState.savedFilter === '__all__' ? 'active' : ''}" type="button" data-action="wt-saved-filter" data-theme="__all__">全部金句 (${items.length})</button>
+          ${themeKeys.map((tid) => {
+            const t = data.themes.find((x) => x.id === tid);
+            const label = t ? t.shortTitle : (tid === 'vocab_ext' ? '真题例句' : tid);
+            const cnt = items.filter((it) => it.themeId === tid).length;
+            return `<button class="wt-pill ${wtState.savedFilter === tid ? 'active' : ''}" type="button" data-action="wt-saved-filter" data-theme="${esc(tid)}">${esc(label)} (${cnt})</button>`;
+          }).join('')}
+        </div>
+        <div class="wt-card-actions-top">
+          <button class="btn btn-primary btn-sm" type="button" data-action="wt-practice-saved" data-dir="zh2en">整句汉译英 (${items.length})</button>
+          <button class="btn btn-sm" type="button" data-action="wt-practice-saved" data-dir="en2zh">英译汉</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="wt-saved-list">
+      ${shown.map((it) => `
+        <div class="wt-card wt-saved-item">
+          <div class="wt-card-top">
+            <div class="wt-card-badges">
+              <span class="tag tag-blue">${esc(it.themeTitle || '')}</span>
+              <span class="tag">${esc(it.tag)}</span>
+            </div>
+            <div class="wt-card-actions-top">
+              <button class="btn btn-xs wt-star-btn on" type="button" data-action="wt-toggle-save" data-id="${esc(it.id)}" title="取消收藏">${uiIcon('star-fill', 13)} 移出</button>
+            </div>
+          </div>
+          <div class="wt-saved-zh">${esc(it.zh)}</div>
+          <div class="wt-saved-en">${esc(it.en)}</div>
+          <div class="wt-saved-meta">
+            ${it.upgrade && it.upgrade.pro ? `<div><span class="wt-up-badge pro">升级</span> <b>${esc(it.upgrade.pro)}</b> <span class="muted small">← ${esc(it.upgrade.plain)}</span></div>` : ''}
+            ${it.frame ? `<div class="muted small" style="margin-top:4px">${uiIcon('layers', 12)} 模板：${esc(it.frame)}</div>` : ''}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+// ---------- Main Render ----------
+function renderCet6Wt() {
+  const data = getData();
+  if (!data) {
+    return `
+      <div class="page-head"><h1>六级写译特训</h1></div>
+      <div class="wt-card wt-empty">写译数据尚未加载，请刷新页面后重试（<code>data/cet6_wt_data.js</code>）。</div>
+    `;
+  }
+  const savedCnt = loadSaved().length;
+  const st = loadStats();
+  const zhDone = Object.keys(st.zh2en).length;
+  const enDone = Object.keys(st.en2zh).length;
+  const ds = loadDictStore();
+  const dDone = Object.values(ds.done).filter((x) => x.last).length;
+  const totalSents = data.totalSentences || 240;
+  const totalVocab = data.totalVocab || 800;
+
+  return `
+    <div class="page-head wt-page-head">
+      <div>
+        <h1>六级写译特训 <span class="tag tag-blue">整句读写</span></h1>
+        <p class="muted">基于 2016–2024 六级真题扩充至 <b>${totalVocab} 词（10 大版块）</b> · ${totalSents} 条独立单句全覆盖 · 默认整句中英互译 + 延伸知识点精讲。</p>
+      </div>
+      <div class="wt-head-stats">
+        <span class="tag tag-green">汉译英 ${zhDone}/${totalSents}</span>
+        <span class="tag tag-blue">英译汉 ${enDone}/${totalSents}</span>
+        <span class="tag">词表 ${dDone}/${totalVocab}</span>
+      </div>
+    </div>
+
+    <div class="wt-main-tabs" role="tablist" aria-label="六级写译板块">
+      <button class="wt-main-tab ${wtState.tab === 'practice' ? 'active' : ''}" type="button" data-action="wt-tab" data-tab="practice">
+        ${uiIcon('edit', 15)} <span>整句写译特训</span>
+      </button>
+      <button class="wt-main-tab ${wtState.tab === 'vocab800' ? 'active' : ''}" type="button" data-action="wt-tab" data-tab="vocab800">
+        ${uiIcon('books', 15)} <span>800词真题词表</span>
+      </button>
+      <button class="wt-main-tab ${wtState.tab === 'saved' ? 'active' : ''}" type="button" data-action="wt-tab" data-tab="saved">
+        ${uiIcon('star', 15)} <span>我的金句本${savedCnt ? ` (${savedCnt})` : ''}</span>
+      </button>
+    </div>
+
+    <section class="wt-body">
+      ${wtState.tab === 'practice' ? renderPractice(data) : ''}
+      ${wtState.tab === 'vocab800' ? renderVocab800(data) : ''}
+      ${wtState.tab === 'saved' ? renderSaved(data) : ''}
+    </section>
+  `;
+}
+
+// ---------- After Render ----------
+function afterCet6WtRender(rerender) {
+  const searchEl = document.getElementById('wtDictSearch');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      wtState.dictSearch = searchEl.value;
+      const pos = searchEl.selectionStart;
+      rerender();
+      const next = document.getElementById('wtDictSearch');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(pos, pos); } catch (e) {}
+      }
+    });
+  }
+  const sizeEl = document.getElementById('wtGroupSizeIn');
+  if (sizeEl) {
+    sizeEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyCustomGroupSize(rerender);
+      }
+    });
+  }
+  // Row checkbox toggles for free selection
+  document.querySelectorAll('.wt-word-check').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      const num = chk.dataset.num;
+      if (!num) return;
+      if (chk.checked) wtState.selectedNums[num] = true;
+      else delete wtState.selectedNums[num];
+      rerender();
+    });
+  });
+  const clozeEl = document.getElementById('wtClozeInput');
+  if (clozeEl) {
+    clozeEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCloze(rerender);
+      }
+    });
+  }
+  const askEl = document.getElementById('wtAiAskInput');
+  if (askEl) {
+    askEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitAiAsk(rerender);
+      }
+    });
+  }
+  const dictEl = document.getElementById('wtDictInput');
+  if (dictEl) {
+    dictEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitDictCheck(rerender);
+      }
+    });
+    if (!wtState.dictFeedback) {
+      setTimeout(() => { try { dictEl.focus(); } catch (e) {} }, 20);
+    }
+  }
+}
+
+function applyCustomGroupSize(rerender) {
+  const el = document.getElementById('wtGroupSizeIn');
+  const raw = (el ? el.value : '').trim();
+  const n = parseInt(raw, 10);
+  wtState.dictGroupSize = (!raw || Number.isNaN(n) || n <= 0) ? 0 : Math.min(800, n);
+  wtState.dictGroupIdx = 0;
+  const data = getData();
+  if (data) ensureDictDeck(data, true);
+  rerender();
+}
+
+// ---------- Launch Word-to-Sentence Session ----------
+function launchW2sSession(data, dir, subset, rerender) {
+  const all = getAllDictItems(data);
+  const pool = getDictPool(data);
+  const ds = loadDictStore();
+  let chosen = pool;
+  let label = getDictGroupLabel(data);
+
+  if (subset === 'wrong') {
+    chosen = pool.filter((it) => ds.wrong[it.num]);
+    label = `${label} · 错词`;
+  } else if (subset === 'studied') {
+    const studiedSet = new Set(wtState.sessionStudiedNums);
+    chosen = all.filter((it) => studiedSet.has(it.num));
+    label = `本轮刚背过的词`;
+  } else if (subset === 'selected') {
+    chosen = all.filter((it) => wtState.selectedNums[it.num]);
+    label = `已勾选生词`;
+  }
+
+  const map = getAllSentenceMap(data);
+  const items = chosen
+    .filter((it) => it.sentId && map[it.sentId])
+    .map((it) => ({
+      vocabNum: it.num,
+      vocabEn: it.en,
+      vocabZh: it.zh,
+      sentId: it.sentId,
+      span: it.span
+    }));
+  if (!items.length) {
+    toast('当前筛选下没有可练习的绑定例句', 'error');
+    return;
+  }
+
+  wtState.w2sSession = {
+    label,
+    items,
+    hideTargetEn: true
+  };
+  wtState.zh2enResult = {};
+  wtState.en2zhResult = {};
+  wtState.dir = dir === 'en2zh' ? 'en2zh' : 'zh2en';
+  wtState.zh2enMode = 'full';   // Always default to whole-sentence translation!
+  wtState.en2zhMode = 'full';
+  wtState.tab = 'practice';
+  ensureDeck(data, true);
+  toast(`已开启整句联动：共 ${items.length} 词`, 'success');
+  rerender();
+}
+
+// ---------- AI Grading & Follow-Up Q&A ----------
+async function runAiGrade(item, dir, userText, rerender) {
+  if (!item || !userText || !userText.trim()) return;
+  const aiKey = aiStateKey(item, dir);
+  wtState.aiGrades[aiKey] = { status: 'loading', userText };
+  rerender();
+  try {
+    const result = await gradeTranslation({
+      dir,
+      zh: item.zh,
+      en: item.en,
+      userText: userText.trim(),
+      targetWord: item.vocabEn ? `${item.vocabEn}（${item.vocabZh || ''}）` : '',
+      refNote: item.note || ''
+    });
+    wtState.aiGrades[aiKey] = { status: 'done', data: result, userText };
+    rerender();
+  } catch (err) {
+    wtState.aiGrades[aiKey] = { status: 'error', error: err.message || String(err), userText };
+    rerender();
+  }
+}
+
+async function submitAiAsk(rerender, presetQuestion = '') {
+  const data = getData();
+  if (!data) return;
+  const deck = ensureDeck(data);
+  const item = deck[wtState.idx];
+  if (!item) return;
+  const dir = wtState.dir;
+  const aiKey = aiStateKey(item, dir);
+  if (wtState.aiAskLoading[aiKey]) return;
+
+  const inp = document.getElementById('wtAiAskInput');
+  const question = (presetQuestion || (inp ? inp.value : '')).trim();
+  if (!question) {
+    toast('先输入想追问的问题');
+    if (inp) inp.focus();
+    return;
+  }
+  const aiState = wtState.aiGrades[aiKey];
+  const history = wtState.aiChats[aiKey] ? wtState.aiChats[aiKey].slice() : [];
+  if (!wtState.aiChats[aiKey]) wtState.aiChats[aiKey] = [];
+  wtState.aiChats[aiKey].push({ role: 'user', text: question });
+  wtState.aiAskLoading[aiKey] = true;
+  rerender();
+
+  try {
+    const reply = await askAiFollowup({
+      dir,
+      zh: item.zh,
+      en: item.en,
+      userText: aiState ? aiState.userText : '',
+      gradeResult: aiState && aiState.status === 'done' ? aiState.data : null,
+      history,
+      question
+    });
+    wtState.aiChats[aiKey].push({ role: 'assistant', text: reply });
+  } catch (err) {
+    wtState.aiChats[aiKey].push({ role: 'assistant', text: `回复失败：${err.message || String(err)}` });
+  } finally {
+    wtState.aiAskLoading[aiKey] = false;
+    rerender();
+  }
+}
+
+// ---------- Grading Actions ----------
+function submitCloze(rerender) {
+  const data = getData();
+  const deck = ensureDeck(data);
+  const item = deck[wtState.idx];
+  if (!item) return;
+  const inp = document.getElementById('wtClozeInput');
+  const val = (inp ? inp.value : '').trim();
+  const res = gradeCloze(val, item.cloze, wtState.w2sSession ? item.vocabEn : '');
+  if (res.empty) {
+    toast('先填入目标英文再核对，或点击「直接看范文与精讲」', 'error');
+    if (inp) inp.focus();
+    return;
+  }
+  wtState.zh2enResult[itemResultKey(item)] = {
+    mode: 'cloze',
+    input: val,
+    ok: res.ok,
+    inflectionNote: res.inflectionNote || ''
+  };
+  recordSentenceStat('zh2en', item.id, res.ok);
+  rerender();
+}
+
+function submitFullZh2En(rerender) {
+  const data = getData();
+  const deck = ensureDeck(data);
+  const item = deck[wtState.idx];
+  if (!item) return;
+  const inp = document.getElementById('wtFullInput');
+  const val = (inp ? inp.value : '').trim();
+  const res = gradeFullEn(val, item);
+  wtState.zh2enResult[itemResultKey(item)] = { mode: 'full', input: val, ...res };
+  recordSentenceStat('zh2en', item.id, !res.empty && res.ok);
+  rerender();
+  if (val && getAiStatus().ready && getAiConfig().autoGrade) {
+    runAiGrade(item, 'zh2en', val, rerender);
+  }
+}
+
+function submitDictCheck(rerender) {
+  const data = getData();
+  const deck = ensureDictDeck(data);
+  const item = deck[wtState.dictIdx];
+  if (!item) return;
+  const inp = document.getElementById('wtDictInput');
+  const val = (inp ? inp.value : '').trim();
+  const res = gradeDictItem(val, item);
+  if (res.empty) {
+    toast('请输入英文拼写，或点「不会，看答案」');
+    if (inp) inp.focus();
+    return;
+  }
+  wtState.dictFeedback = { input: val, ok: res.ok, item };
+  recordDictResult(item.num, res.ok);
+  rerender();
+}
+
+// ---------- Action Dispatch ----------
+function handleCet6WtAction(action, el, rerender) {
+  if (!action || !action.startsWith('wt-')) return false;
+  const data = getData();
+  if (!data) return true;
+
+  switch (action) {
+    case 'wt-tab':
+      wtState.tab = el.dataset.tab || 'practice';
+      if (wtState.tab === 'practice' && !wtState.w2sSession && wtState.themeId === '__saved__' && !loadSaved().length) {
+        wtState.themeId = 'wt_1';
+      }
+      rerender();
+      return true;
+    case 'wt-dir':
+      wtState.dir = el.dataset.dir === 'en2zh' ? 'en2zh' : 'zh2en';
+      rerender();
+      return true;
+    case 'wt-theme':
+      wtState.w2sSession = null;
+      wtState.themeId = el.dataset.theme || 'wt_1';
+      ensureDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-zmode':
+      wtState.zh2enMode = el.dataset.mode === 'cloze' ? 'cloze' : 'full';
+      rerender();
+      return true;
+    case 'wt-emode':
+      wtState.en2zhMode = el.dataset.mode === 'choice' ? 'choice' : 'full';
+      rerender();
+      return true;
+    case 'wt-order':
+      wtState.orderMode = wtState.orderMode === 'shuffle' ? 'original' : 'shuffle';
+      ensureDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-toggle-hint':
+      wtState.showHint = !wtState.showHint;
+      rerender();
+      return true;
+    case 'wt-toggle-save': {
+      const id = el.dataset.id;
+      if (!id) return true;
+      const added = toggleSavedId(id);
+      toast(added ? '已收藏进金句本 ⭐' : '已从金句本移除', added ? 'success' : undefined);
+      rerender();
+      return true;
+    }
+    case 'wt-check-cloze':
+      submitCloze(rerender);
+      return true;
+    case 'wt-reveal-cloze': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (item) {
+        wtState.zh2enResult[itemResultKey(item)] = { mode: 'cloze', input: '', ok: false };
+        rerender();
+      }
+      return true;
+    }
+    case 'wt-check-full':
+      submitFullZh2En(rerender);
+      return true;
+    case 'wt-reveal-full': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (item) {
+        wtState.zh2enResult[itemResultKey(item)] = { mode: 'full', input: '', ok: false, hits: [], missing: [], total: 0, targetHit: null };
+        rerender();
+      }
+      return true;
+    }
+    case 'wt-pick-en2zh': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (!item || wtState.en2zhResult[itemResultKey(item)]) return true;
+      const oi = parseInt(el.dataset.idx || '0', 10);
+      const opts = getEn2ZhOptions(item);
+      const chosen = opts[oi];
+      if (!chosen) return true;
+      const ok = chosen.kind === 'natural';
+      wtState.en2zhResult[itemResultKey(item)] = { mode: 'choice', picked: oi, pickedKind: chosen.kind, ok };
+      recordSentenceStat('en2zh', item.id, ok);
+      rerender();
+      return true;
+    }
+    case 'wt-check-en2zh-full': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (!item) return true;
+      const inp = document.getElementById('wtEn2ZhInput');
+      const val = (inp ? inp.value : '').trim();
+      wtState.en2zhResult[itemResultKey(item)] = { mode: 'full', input: val, ok: !!val };
+      recordSentenceStat('en2zh', item.id, !!val);
+      rerender();
+      if (val && getAiStatus().ready && getAiConfig().autoGrade) {
+        runAiGrade(item, 'en2zh', val, rerender);
+      }
+      return true;
+    }
+    case 'wt-ai-grade': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (!item) return true;
+      const dir = wtState.dir;
+      const rKey = itemResultKey(item);
+      const res = dir === 'en2zh' ? wtState.en2zhResult[rKey] : wtState.zh2enResult[rKey];
+      const userText = (res && res.input) || '';
+      if (!userText.trim()) {
+        toast('先输入你的译文，再请 AI 老师批改');
+        return true;
+      }
+      runAiGrade(item, dir, userText, rerender);
+      return true;
+    }
+    case 'wt-ai-ask':
+      submitAiAsk(rerender);
+      return true;
+    case 'wt-ai-quick-ask':
+      submitAiAsk(rerender, el.dataset.q || '');
+      return true;
+    case 'wt-reveal-en2zh-full': {
+      const deck = ensureDeck(data);
+      const item = deck[wtState.idx];
+      if (!item) return true;
+      wtState.en2zhResult[itemResultKey(item)] = { mode: 'full', input: '', ok: false };
+      rerender();
+      return true;
+    }
+    case 'wt-prev':
+      if (wtState.idx > 0) { wtState.idx--; rerender(); }
+      return true;
+    case 'wt-next': {
+      const deck = ensureDeck(data);
+      if (wtState.idx < deck.length - 1) { wtState.idx++; rerender(); }
+      return true;
+    }
+    // Word-to-sentence linked session controls
+    case 'wt-launch-w2s':
+      launchW2sSession(data, el.dataset.dir || 'zh2en', el.dataset.subset || 'all', rerender);
+      return true;
+    case 'wt-launch-single-w2s': {
+      const num = parseInt(el.dataset.num || '0', 10);
+      const it = getAllDictItems(data).find((x) => x.num === num);
+      if (!it || !it.sentId) return true;
+      wtState.w2sSession = {
+        label: `单词 #${it.num}`,
+        items: [{ vocabNum: it.num, vocabEn: it.en, vocabZh: it.zh, sentId: it.sentId, span: it.span }],
+        hideTargetEn: true
+      };
+      wtState.zh2enResult = {};
+      wtState.en2zhResult = {};
+      wtState.dir = el.dataset.dir === 'en2zh' ? 'en2zh' : 'zh2en';
+      wtState.zh2enMode = 'full';
+      wtState.en2zhMode = 'full';
+      wtState.tab = 'practice';
+      ensureDeck(data, true);
+      rerender();
+      return true;
+    }
+    case 'wt-w2s-toggle-en':
+      if (wtState.w2sSession) {
+        wtState.w2sSession.hideTargetEn = !wtState.w2sSession.hideTargetEn;
+        rerender();
+      }
+      return true;
+    case 'wt-w2s-back':
+      wtState.tab = 'vocab800';
+      rerender();
+      return true;
+    case 'wt-w2s-exit':
+      wtState.w2sSession = null;
+      ensureDeck(data, true);
+      rerender();
+      return true;
+    // 800-word vocab controls
+    case 'wt-dict-scope':
+      wtState.dictScope = el.dataset.scope || 'w1';
+      wtState.dictGroupIdx = 0;
+      ensureDictDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-group-size':
+      wtState.dictGroupSize = parseInt(el.dataset.size || '0', 10) || 0;
+      wtState.dictGroupIdx = 0;
+      ensureDictDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-group-size-apply':
+      applyCustomGroupSize(rerender);
+      return true;
+    case 'wt-group-step': {
+      const delta = parseInt(el.dataset.delta || '0', 10);
+      const size = parseInt(wtState.dictGroupSize, 10) || 0;
+      const scopeLen = getDictScopeItems(data).length;
+      const maxIdx = size > 0 ? Math.max(0, Math.ceil(scopeLen / size) - 1) : 0;
+      wtState.dictGroupIdx = Math.max(0, Math.min(maxIdx, wtState.dictGroupIdx + delta));
+      ensureDictDeck(data, true);
+      rerender();
+      return true;
+    }
+    case 'wt-dict-mode':
+      wtState.dictMode = el.dataset.mode === 'quiz' ? 'quiz' : 'list';
+      rerender();
+      return true;
+    case 'wt-dict-order':
+      wtState.dictOrder = wtState.dictOrder === 'shuffle' ? 'original' : 'shuffle';
+      ensureDictDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-dict-hint':
+      wtState.dictHint = !wtState.dictHint;
+      rerender();
+      return true;
+    case 'wt-select-group': {
+      const pool = getDictPool(data);
+      for (const it of pool) wtState.selectedNums[it.num] = true;
+      toast(`已勾选本组 ${pool.length} 词`, 'success');
+      rerender();
+      return true;
+    }
+    case 'wt-clear-select':
+      wtState.selectedNums = {};
+      rerender();
+      return true;
+    case 'wt-dict-expand-all':
+      wtState.dictExpandAll = !wtState.dictExpandAll;
+      rerender();
+      return true;
+    case 'wt-dict-toggle-sent': {
+      const num = el.dataset.num;
+      if (num) {
+        wtState.dictExpandAll = false;
+        wtState.dictExpanded[num] = !wtState.dictExpanded[num];
+        rerender();
+      }
+      return true;
+    }
+    case 'wt-dict-reset-group':
+      ensureDictDeck(data, true);
+      rerender();
+      return true;
+    case 'wt-dict-check':
+      submitDictCheck(rerender);
+      return true;
+    case 'wt-dict-skip': {
+      const deck = ensureDictDeck(data);
+      const item = deck[wtState.dictIdx];
+      if (!item) return true;
+      wtState.dictFeedback = { input: '', ok: false, item };
+      recordDictResult(item.num, false);
+      rerender();
+      return true;
+    }
+    case 'wt-dict-prev':
+      if (wtState.dictIdx > 0) {
+        wtState.dictIdx--;
+        wtState.dictFeedback = null;
+        rerender();
+      }
+      return true;
+    case 'wt-dict-next': {
+      const deck = ensureDictDeck(data);
+      if (wtState.dictIdx < deck.length - 1) {
+        wtState.dictIdx++;
+        wtState.dictFeedback = null;
+        rerender();
+      } else {
+        toast('本组练习已到最后一词！可点击上方「用刚背过的词练整句」。', 'success');
+      }
+      return true;
+    }
+    // Saved deck
+    case 'wt-saved-filter':
+      wtState.savedFilter = el.dataset.theme || '__all__';
+      rerender();
+      return true;
+    case 'wt-practice-saved':
+      wtState.w2sSession = null;
+      wtState.tab = 'practice';
+      wtState.dir = el.dataset.dir === 'en2zh' ? 'en2zh' : 'zh2en';
+      wtState.zh2enMode = 'full';
+      wtState.en2zhMode = 'full';
+      wtState.themeId = '__saved__';
+      ensureDeck(data, true);
+      rerender();
+      return true;
+  }
+  return false;
+}
+
+// ---------- Keyboard Shortcuts ----------
+function handleCet6WtKey(e, rerender) {
+  const data = getData();
+  if (!data) return false;
+  const typing = isTypingTarget(e.target);
+
+  if (wtState.tab === 'vocab800' && wtState.dictMode === 'quiz' && wtState.dictFeedback && !typing && e.key === 'Enter') {
+    e.preventDefault();
+    const deck = ensureDictDeck(data);
+    if (wtState.dictIdx < deck.length - 1) {
+      wtState.dictIdx++;
+      wtState.dictFeedback = null;
+      rerender();
+    }
+    return true;
+  }
+
+  if (typing) return false;
+
+  if (wtState.tab === 'practice' && wtState.dir === 'en2zh' && wtState.en2zhMode === 'choice') {
+    const num = parseInt(e.key, 10);
+    if (num >= 1 && num <= 4) {
+      const btn = document.querySelector(`[data-action="wt-pick-en2zh"][data-idx="${num - 1}"]`);
+      if (btn && !btn.disabled) { e.preventDefault(); btn.click(); return true; }
+    }
+  }
+
+  if (wtState.tab === 'practice') {
+    const deck = ensureDeck(data);
+    if (e.key === 'ArrowRight' && wtState.idx < deck.length - 1) {
+      e.preventDefault(); wtState.idx++; rerender(); return true;
+    }
+    if (e.key === 'ArrowLeft' && wtState.idx > 0) {
+      e.preventDefault(); wtState.idx--; rerender(); return true;
+    }
+    if (e.key === 's' || e.key === 'S') {
+      const item = deck[wtState.idx];
+      if (item) {
+        e.preventDefault();
+        const added = toggleSavedId(item.id);
+        toast(added ? '已收藏进金句本 ⭐' : '已从金句本移除', added ? 'success' : undefined);
+        rerender();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+exports.stopCet6WtPlayer = stopCet6WtPlayer;
+exports.renderCet6Wt = renderCet6Wt;
+exports.afterCet6WtRender = afterCet6WtRender;
+exports.handleCet6WtAction = handleCet6WtAction;
+exports.handleCet6WtKey = handleCet6WtKey;
+
+    },
     "src/main.js": function (exports, __req) {
 // ============================================================
 // Vocab Helper Pro v3.0 — Main Application Shell & Hash Router
@@ -11719,7 +16096,8 @@ const { initStore, getState, getWord, getBook, setSettings, setTheme, recordLast
 const { initSceneStore } = __req("src/core/sceneStore.js");
 const { probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord } = __req("src/core/speech.js");
 const { initAutoSync } = __req("src/core/cloud.js");
-const { initPwa } = __req("src/core/pwa.js");
+const { probeLocalAi } = __req("src/core/ai.js");
+const { initPwa, APP_VERSION, checkForNewVersion, getLatestVersionInfo } = __req("src/core/pwa.js");
 const { isTypingTarget } = __req("src/core/utils.js");
 const { closeModal, modal, toast } = __req("src/ui/components.js");
 const { uiIcon } = __req("src/ui/icons.js");const { renderDashboard } = __req("src/views/dashboard.js");
@@ -11732,7 +16110,24 @@ const { renderCheckin, openCheckinModal, downloadCheckinByIdx } = __req("src/vie
 const { renderSettings, afterSettingsRender, handleSettingsAction } = __req("src/views/settings.js");
 const { renderListening, afterListeningRender, handleListeningAction, stopListeningPlayer, handleListeningKey } = __req("src/views/listening.js");
 const { renderCet6Listening, afterCet6ListeningRender, handleCet6ListeningAction, stopCet6ListeningPlayer, handleCet6ListeningKey } = __req("src/views/cet6Listening.js");
+const { renderCet6Wt, afterCet6WtRender, handleCet6WtAction, stopCet6WtPlayer, handleCet6WtKey } = __req("src/views/cet6Wt.js");
 let currentRoute = { view: 'dashboard', params: {} };
+let updateBannerDismissed = false;
+
+function renderUpdateBannerHtml() {
+  if (updateBannerDismissed) return '';
+  const info = getLatestVersionInfo();
+  if (!info || !info.hasUpdate) return '';
+  return `
+    <div class="update-banner" role="status">
+      <span class="update-banner-text">${uiIcon('sparkles', 14)} 发现新版本 <b>v${info.remoteVersion}</b>（当前 v${APP_VERSION}）</span>
+      <div class="update-banner-ops">
+        <button class="btn btn-xs btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 12)} 一键更新</button>
+        <button class="btn btn-xs" type="button" data-action="dismiss-update-banner" aria-label="稍后提醒">${uiIcon('x', 12)}</button>
+      </div>
+    </div>
+  `;
+}
 
 // ---------- URL Hash Router ----------
 function parseHash() {
@@ -11774,6 +16169,7 @@ function navigate(view, params = {}) {
   if (view !== 'study') stopContinuousPlayer();
   if (view !== 'listening') stopListeningPlayer();
   if (view !== 'cet6-listening') stopCet6ListeningPlayer();
+  if (view !== 'cet6-wt') stopCet6WtPlayer();
   if (view === 'study' && params && params.book) {
     recordLastStudy(params.book, params.unit || '');
   }
@@ -11803,6 +16199,7 @@ function render() {
     case 'study': html = renderStudy(currentRoute.params); break;
     case 'listening': html = renderListening(currentRoute.params); break;
     case 'cet6-listening': html = renderCet6Listening(currentRoute.params); break;
+    case 'cet6-wt': html = renderCet6Wt(currentRoute.params); break;
     case 'test': html = renderTest(currentRoute.params); break;
     case 'errors': html = renderErrors(); break;
     case 'scene': html = renderScene(); break;
@@ -11813,12 +16210,12 @@ function render() {
       html = renderDashboard();
   }
 
-  app.innerHTML = html;
+  app.innerHTML = renderUpdateBannerHtml() + html;
   syncNavHighlight();
   afterRender();
 }
 
-const MORE_ROUTES = ['cet6-listening', 'listening', 'books', 'scene', 'checkin', 'settings'];
+const MORE_ROUTES = ['cet6-wt', 'cet6-listening', 'listening', 'books', 'scene', 'checkin', 'settings'];
 
 function syncNavHighlight() {
   document.querySelectorAll('#navTabs .tab').forEach((tab) => {
@@ -11846,8 +16243,9 @@ function openMoreDrawer() {
   const dark = getState().settings.theme === 'dark';
   const voiceText = document.getElementById('voicePillText')?.textContent || '语音就绪';
   const items = [
-    { route: 'cet6-listening', icon: 'target', title: '六级听力特训', desc: '800 真题词 · 400 技巧微真题' },
-    { route: 'listening', icon: 'headphones', title: '雅思听力填空', desc: '5873 词全量 · 乱序美音' },
+    { route: 'cet6-wt', icon: 'edit', title: '六级写译特训', desc: '800 真题写译词 · 整句互译' },
+    { route: 'cet6-listening', icon: 'target', title: '六级听力精听', desc: '800 短句 · 400 男女慢速对话' },
+    { route: 'listening', icon: 'headphones', title: '雅思听力精听', desc: '5873 词 · 滚雪球 / 选词 / 提示填空' },
     { route: 'books', icon: 'books', title: '词库中心', desc: '浏览与导入词库' },
     { route: 'scene', icon: 'image', title: '生活场景看图', desc: '18 个真实生活场景' },
     { route: 'checkin', icon: 'calendar', title: '打卡海报', desc: '成绩汇总与 PNG 导出' },
@@ -11874,7 +16272,10 @@ function openMoreDrawer() {
           <span class="voice-dot ready-dot" aria-hidden="true"></span>
           <span>${voiceText}</span>
         </button>
-        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色模式' : '深色模式'}</button>
+        <div class="sheet-footer-ops">
+          <button class="btn btn-sm btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 13)} 刷新最新版</button>
+          <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色' : '深色'}</button>
+        </div>
       </div>
     </div>
   `, { sheet: true });
@@ -11885,6 +16286,7 @@ function afterRender() {
     case 'study': afterStudyRender(render); break;
     case 'listening': afterListeningRender(render); break;
     case 'cet6-listening': afterCet6ListeningRender(render); break;
+    case 'cet6-wt': afterCet6WtRender(render); break;
     case 'test': afterTestRender(currentRoute.params); break;
     case 'scene': afterSceneRender(render); break;
     case 'settings': afterSettingsRender(render); break;
@@ -11919,6 +16321,7 @@ function dispatchAction(action, el) {
   if (handleSettingsAction(action, el, render)) return;
   if (handleListeningAction(action, el, render, navigate)) return;
   if (handleCet6ListeningAction(action, el, render, navigate)) return;
+  if (handleCet6WtAction(action, el, render, navigate)) return;
 
   switch (action) {
     case 'nav': {
@@ -11938,6 +16341,9 @@ function dispatchAction(action, el) {
     }
     case 'modal-close':
       closeModal(); break;
+    case 'dismiss-update-banner':
+      updateBannerDismissed = true;
+      render(); break;
     case 'toggle-theme':
       toggleTheme(); break;
     case 'set-theme': {
@@ -12301,6 +16707,9 @@ function bindGlobalEvents() {
     if (currentRoute.view === 'cet6-listening') {
       if (handleCet6ListeningKey(e, render)) return;
     }
+    if (currentRoute.view === 'cet6-wt') {
+      if (handleCet6WtKey(e, render)) return;
+    }
 
     // Study List keyboard controls
     if (currentRoute.view === 'study' && document.getElementById('wordList')) {
@@ -12371,6 +16780,7 @@ function bindGlobalEvents() {
     if (next.view !== 'study') stopContinuousPlayer();
     if (next.view !== 'listening') stopListeningPlayer();
     if (next.view !== 'cet6-listening') stopCet6ListeningPlayer();
+    if (next.view !== 'cet6-wt') stopCet6WtPlayer();
     currentRoute = next;
     render();
     scrollToTopInstant();
@@ -12412,6 +16822,18 @@ function bootstrap() {
   render();
 
   probeCapabilities();
+  probeLocalAi().then((ready) => {
+    if (ready && (currentRoute.view === 'cet6-wt' || currentRoute.view === 'settings')) {
+      render();
+    }
+  });
+  setTimeout(() => {
+    checkForNewVersion().then((info) => {
+      if (info && info.hasUpdate && !updateBannerDismissed) {
+        render();
+      }
+    });
+  }, 2200);
   initAutoSync((res) => {
     if (res === 'pulled' || res === 'merged-pushed') {
       toast('已从云端智能合并最新进度', 'success');

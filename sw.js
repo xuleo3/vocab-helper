@@ -4,15 +4,15 @@
 // - Best-effort precaches icons & scene images
 // - Instant cache-first boot for navigation, built-in datasets & TTS MP3
 // ============================================================
-const APP_CACHE = 'vocab-pro-app-v433';
+const APP_CACHE = 'vocab-pro-app-v551';
 const AUDIO_CACHE = 'vocab-pro-audio-v1';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=433',
-  './dist/app.bundle.js?v=433',
+  './css/app.css?v=551',
+  './dist/app.bundle.js?v=551',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -21,7 +21,8 @@ const CORE_ASSETS = [
   './data/vocab_enrich.js?v=400',
   './data/cet6_clusters.js?v=400',
   './data/wanglu_context.js?v=424',
-  './data/cet6_listening_data.js?v=433'
+  './data/cet6_listening_data.js?v=520',
+  './data/cet6_wt_data.js?v=540'
 ];
 
 const OPTIONAL_ASSETS = [
@@ -89,11 +90,13 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Never cache live control/sync endpoints
+  // Never cache live control/sync/version endpoints
   if (
     url.pathname.includes('/api/sync') ||
     url.pathname.includes('/api/health') ||
-    url.pathname.includes('/api/tts/prefetch')
+    url.pathname.includes('/api/ai-grade') ||
+    url.pathname.includes('/api/tts/prefetch') ||
+    url.pathname.endsWith('/version.json')
   ) {
     return;
   }
@@ -114,11 +117,11 @@ self.addEventListener('fetch', (e) => {
 
   if (url.origin !== self.location.origin) return;
 
-  // Network-First (2.5s timeout) for navigation so updates roll out automatically on mobile!
+  // Network-First (2.5s timeout, bypassing HTTP cache) for navigation so updates roll out automatically on mobile!
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
       const cache = await caches.open(APP_CACHE);
-      const netFetch = fetch(req).then((res) => {
+      const netFetch = fetch(new Request(req.url, { cache: 'no-cache' })).then((res) => {
         if (res && res.ok) cache.put('./index.html', res.clone()).catch(() => {});
         return res;
       });

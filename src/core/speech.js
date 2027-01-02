@@ -248,19 +248,55 @@ export async function getClientAudioCacheCount() {
   });
 }
 
+const NATIVE_RATE_PRESETS = [
+  { mult: 0.7, param: '-30%' },
+  { mult: 0.75, param: '-25%' },
+  { mult: 0.8, param: '-20%' },
+  { mult: 0.85, param: '-15%' },
+  { mult: 0.9, param: '-10%' },
+  { mult: 1.0, param: '+0%' },
+  { mult: 1.1, param: '+10%' },
+  { mult: 1.15, param: '+15%' },
+  { mult: 1.2, param: '+20%' },
+  { mult: 1.25, param: '+25%' }
+];
+
+function resolveNativeRate(rate) {
+  const r = Number(rate);
+  if (!Number.isFinite(r) || (r >= 0.97 && r <= 1.03)) return { mult: 1.0, param: '+0%' };
+  let best = NATIVE_RATE_PRESETS[5];
+  let bestDiff = Infinity;
+  for (const p of NATIVE_RATE_PRESETS) {
+    const d = Math.abs(p.mult - r);
+    if (d < bestDiff) { bestDiff = d; best = p; }
+  }
+  return best;
+}
+
+function neuralCacheKey(voiceId, text, rateParam = '+0%') {
+  return rateParam && rateParam !== '+0%'
+    ? `neural::${voiceId}::${rateParam}::${text}`
+    : `neural::${voiceId}::${text}`;
+}
+
 export async function countCachedNeuralTexts(texts = [], opts = {}) {
   const seen = new Set();
   const keys = [];
   let resolvedVoice = 'en-US-AvaNeural';
   for (const raw of texts) {
-    const text = normalizeSpeechText(raw);
+    const rawStr = typeof raw === 'object' && raw ? (raw.text || raw.headword || raw.en || '') : raw;
+    const text = normalizeSpeechText(rawStr);
     if (!text) continue;
-    const { voiceId } = resolveVoiceAndAccent(opts);
+    const itemOpts = typeof raw === 'object' && raw && raw.voiceId ? Object.assign({}, opts, { voiceId: raw.voiceId }) : opts;
+    const { voiceId } = resolveVoiceAndAccent(itemOpts);
+    const { param: rateParam } = resolveNativeRate(
+      (typeof raw === 'object' && raw && raw.rate != null) ? raw.rate : opts.rate
+    );
     resolvedVoice = voiceId;
-    const key = `neural::${voiceId}::${text}`;
+    const key = neuralCacheKey(voiceId, text, rateParam);
     if (seen.has(key)) continue;
     seen.add(key);
-    keys.push({ key, text, voiceId });
+    keys.push({ key, text, voiceId, rateParam });
   }
   if (!keys.length) return { cached: 0, total: 0, voiceId: resolvedVoice };
   let cached = 0;
@@ -269,11 +305,18 @@ export async function countCachedNeuralTexts(texts = [], opts = {}) {
     if (memLru.has(item.key)) { cached++; continue; }
     const b = await idbGet(item.key);
     if (b) { cached++; continue; }
+    // Fall back to +0% clip if present (keeps offline .vpack readiness accurate)
     let hit = false;
-    for (const fv of fallbackVoices) {
-      if (fv === item.voiceId) continue;
-      const fk = `neural::${fv}::${item.text}`;
-      if (memLru.has(fk) || await idbGet(fk)) { hit = true; break; }
+    if (item.rateParam !== '+0%') {
+      const baseKey = neuralCacheKey(item.voiceId, item.text, '+0%');
+      if (memLru.has(baseKey) || await idbGet(baseKey)) hit = true;
+    }
+    if (!hit) {
+      for (const fv of fallbackVoices) {
+        if (fv === item.voiceId) continue;
+        const fk = neuralCacheKey(fv, item.text, '+0%');
+        if (memLru.has(fk) || await idbGet(fk)) { hit = true; break; }
+      }
     }
     if (hit) cached++;
   }
@@ -533,30 +576,42 @@ async function findCachedFallbackVoice(text, primaryVoiceId) {
   return null;
 }
 
-async function getNeuralBlob(text, voiceId, signal) {
-  const key = `neural::${voiceId}::${text}`;
-  if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache' };
+async function getNeuralBlob(text, voiceId, signal, rateParam = '+0%') {
+  const key = neuralCacheKey(voiceId, text, rateParam);
+  if (memLru.has(key)) return { url: memLru.get(key).url, source: 'cache', nativeRated: true };
 
   const cachedBlob = await idbGet(key);
   if (cachedBlob) {
-    return { url: putMemLru(key, cachedBlob), source: 'idb' };
+    return { url: putMemLru(key, cachedBlob), source: 'idb', nativeRated: true };
   }
 
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const tryBaseFallback = async () => {
+    if (rateParam !== '+0%') {
+      const baseKey = neuralCacheKey(voiceId, text, '+0%');
+      if (memLru.has(baseKey)) return { url: memLru.get(baseKey).url, source: 'cache-base', nativeRated: false };
+      const baseBlob = await idbGet(baseKey);
+      if (baseBlob) return { url: putMemLru(baseKey, baseBlob), source: 'idb-base', nativeRated: false };
+    }
+    const fb = await findCachedFallbackVoice(text, voiceId);
+    return fb ? { url: fb.url, source: fb.source, nativeRated: false } : null;
+  };
 
   if (!localTtsAvailable && (isOffline || cloudTtsFailed)) {
-    const fb = await findCachedFallbackVoice(text, voiceId);
+    const fb = await tryBaseFallback();
     if (fb) return fb;
   }
+
+  const rateQs = rateParam && rateParam !== '+0%' ? `&rate=${encodeURIComponent(rateParam)}` : '';
 
   // Try local server.py /api/tts first
   if (localTtsAvailable) {
     try {
-      const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const url = `/api/tts?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}${rateQs}`;
       const blob = await fetchWithTimeout(url, 8000, signal);
       idbPut(key, blob);
       rememberCachedVoice(voiceId);
-      return { url: putMemLru(key, blob), source: 'local-neural' };
+      return { url: putMemLru(key, blob), source: 'local-neural', nativeRated: true };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
     }
@@ -565,11 +620,11 @@ async function getNeuralBlob(text, voiceId, signal) {
   // Try Cloud /api/tts if not on localhost or local failed
   if (!cloudTtsFailed && !isOffline) {
     try {
-      const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}`;
+      const url = `${getCloudTtsApi()}?text=${encodeURIComponent(text)}&voice=${encodeURIComponent(voiceId)}${rateQs}`;
       const blob = await fetchWithTimeout(url, 3500, signal);
       idbPut(key, blob);
       rememberCachedVoice(voiceId);
-      return { url: putMemLru(key, blob), source: 'cloud-neural' };
+      return { url: putMemLru(key, blob), source: 'cloud-neural', nativeRated: true };
     } catch (e) {
       if (e.name === 'AbortError' && signal && signal.aborted) throw e;
       cloudTtsFailed = true;
@@ -577,7 +632,7 @@ async function getNeuralBlob(text, voiceId, signal) {
     }
   }
 
-  return await findCachedFallbackVoice(text, voiceId);
+  return await tryBaseFallback();
 }
 
 function youdaoUrl(text, accent) {
@@ -723,10 +778,15 @@ export async function speak(rawText, opts = {}) {
 
   notifySpeaking(wid, true);
 
+  const { mult: nativeMult, param: rateParam } = resolveNativeRate(rate);
+
   const tryNeural = async () => {
-    const clip = await getNeuralBlob(text, voiceId, ctrl.signal);
+    const clip = await getNeuralBlob(text, voiceId, ctrl.signal, rateParam);
     if (!clip || mySeq !== genSeq) return false;
-    await playAudioUrl(clip.url, rate, mySeq);
+    const audioRate = clip.nativeRated
+      ? (Math.abs(rate - nativeMult) < 0.015 ? 1.0 : clamp(rate / nativeMult, 0.85, 1.15))
+      : rate;
+    await playAudioUrl(clip.url, audioRate, mySeq);
     return true;
   };
 
@@ -800,12 +860,17 @@ export function preloadItems(items = [], opts = {}) {
 
   const prepared = [];
   for (const raw of items.slice(0, 6)) {
-    const text = normalizeSpeechText(typeof raw === 'string' ? raw : (raw.headword || raw.en || ''));
+    const text = normalizeSpeechText(typeof raw === 'string' ? raw : (raw.text || raw.headword || raw.en || ''));
     if (!text) continue;
     const { voiceId } = resolveVoiceAndAccent(
-      typeof raw === 'object' ? Object.assign({}, opts, { examType: raw.examType, bookId: raw.bookId }) : opts
+      typeof raw === 'object' && raw
+        ? Object.assign({}, opts, { examType: raw.examType, bookId: raw.bookId, voiceId: raw.voiceId || opts.voiceId })
+        : opts
     );
-    prepared.push({ text, voice: voiceId });
+    const { param: rateParam } = resolveNativeRate(
+      (typeof raw === 'object' && raw && raw.rate != null) ? raw.rate : opts.rate
+    );
+    prepared.push({ text, voice: voiceId, rate: rateParam });
   }
   if (!prepared.length) return;
 
@@ -819,9 +884,9 @@ export function preloadItems(items = [], opts = {}) {
 
     // Also pull the next 2 directly into client IndexedDB/LRU cache
     prepared.slice(0, 2).forEach((it) => {
-      const key = `neural::${it.voice}::${it.text}`;
+      const key = neuralCacheKey(it.voice, it.text, it.rate);
       if (!memLru.has(key)) {
-        getNeuralBlob(it.text, it.voice, null).catch(() => {});
+        getNeuralBlob(it.text, it.voice, null, it.rate).catch(() => {});
       }
     });
   }
@@ -836,16 +901,21 @@ export async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = 
   const seenKeys = new Set();
 
   for (const w of words) {
-    const raw = typeof w === 'string' ? w : (w && (w.headword || w.en));
+    const raw = typeof w === 'string' ? w : (w && (w.text || w.headword || w.en));
     const text = normalizeSpeechText(raw);
     if (!text) continue;
     const { voiceId } = resolveVoiceAndAccent(
-      typeof w === 'object' && w ? Object.assign({}, opts, { examType: w.examType, bookId: w.bookId }) : opts
+      typeof w === 'object' && w
+        ? Object.assign({}, opts, { examType: w.examType, bookId: w.bookId, voiceId: w.voiceId || opts.voiceId })
+        : opts
     );
-    const key = `neural::${voiceId}::${text}`;
+    const { param: rateParam } = resolveNativeRate(
+      (typeof w === 'object' && w && w.rate != null) ? w.rate : opts.rate
+    );
+    const key = neuralCacheKey(voiceId, text, rateParam);
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    tasks.push({ key, text, voiceId });
+    tasks.push({ key, text, voiceId, rateParam });
   }
 
   const total = tasks.length;
@@ -881,7 +951,8 @@ export async function cacheWordsNeuralAudio(words = [], opts = {}, onProgress = 
             ok = true;
           } else {
             const base = localTtsAvailable ? '/api/tts' : getCloudTtsApi();
-            const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}`;
+            const rateQs = item.rateParam && item.rateParam !== '+0%' ? `&rate=${encodeURIComponent(item.rateParam)}` : '';
+            const url = `${base}?text=${encodeURIComponent(item.text)}&voice=${encodeURIComponent(item.voiceId)}${rateQs}`;
             const blob = await fetchWithTimeout(url, localTtsAvailable ? 15000 : 7000, signal);
             await idbPut(item.key, blob);
             newlyCached++;

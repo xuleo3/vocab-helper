@@ -11,7 +11,8 @@ import {
   probeCapabilities, onVoiceStatus, onSpeakingChange, speak, speakWord
 } from './core/speech.js';
 import { initAutoSync } from './core/cloud.js';
-import { initPwa } from './core/pwa.js';
+import { probeLocalAi } from './core/ai.js';
+import { initPwa, APP_VERSION, checkForNewVersion, getLatestVersionInfo } from './core/pwa.js';
 import { isTypingTarget } from './core/utils.js';
 import { closeModal, modal, toast } from './ui/components.js';
 import { uiIcon } from './ui/icons.js';
@@ -57,8 +58,27 @@ import {
 import {
   renderCet6Listening, afterCet6ListeningRender, handleCet6ListeningAction, stopCet6ListeningPlayer, handleCet6ListeningKey
 } from './views/cet6Listening.js';
+import {
+  renderCet6Wt, afterCet6WtRender, handleCet6WtAction, stopCet6WtPlayer, handleCet6WtKey
+} from './views/cet6Wt.js';
 
 let currentRoute = { view: 'dashboard', params: {} };
+let updateBannerDismissed = false;
+
+function renderUpdateBannerHtml() {
+  if (updateBannerDismissed) return '';
+  const info = getLatestVersionInfo();
+  if (!info || !info.hasUpdate) return '';
+  return `
+    <div class="update-banner" role="status">
+      <span class="update-banner-text">${uiIcon('sparkles', 14)} 发现新版本 <b>v${info.remoteVersion}</b>（当前 v${APP_VERSION}）</span>
+      <div class="update-banner-ops">
+        <button class="btn btn-xs btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 12)} 一键更新</button>
+        <button class="btn btn-xs" type="button" data-action="dismiss-update-banner" aria-label="稍后提醒">${uiIcon('x', 12)}</button>
+      </div>
+    </div>
+  `;
+}
 
 // ---------- URL Hash Router ----------
 function parseHash() {
@@ -101,6 +121,7 @@ export function navigate(view, params = {}) {
   if (view !== 'study') stopContinuousPlayer();
   if (view !== 'listening') stopListeningPlayer();
   if (view !== 'cet6-listening') stopCet6ListeningPlayer();
+  if (view !== 'cet6-wt') stopCet6WtPlayer();
   if (view === 'study' && params && params.book) {
     recordLastStudy(params.book, params.unit || '');
   }
@@ -130,6 +151,7 @@ function render() {
     case 'study': html = renderStudy(currentRoute.params); break;
     case 'listening': html = renderListening(currentRoute.params); break;
     case 'cet6-listening': html = renderCet6Listening(currentRoute.params); break;
+    case 'cet6-wt': html = renderCet6Wt(currentRoute.params); break;
     case 'test': html = renderTest(currentRoute.params); break;
     case 'errors': html = renderErrors(); break;
     case 'scene': html = renderScene(); break;
@@ -140,12 +162,12 @@ function render() {
       html = renderDashboard();
   }
 
-  app.innerHTML = html;
+  app.innerHTML = renderUpdateBannerHtml() + html;
   syncNavHighlight();
   afterRender();
 }
 
-const MORE_ROUTES = ['cet6-listening', 'listening', 'books', 'scene', 'checkin', 'settings'];
+const MORE_ROUTES = ['cet6-wt', 'cet6-listening', 'listening', 'books', 'scene', 'checkin', 'settings'];
 
 function syncNavHighlight() {
   document.querySelectorAll('#navTabs .tab').forEach((tab) => {
@@ -173,8 +195,9 @@ function openMoreDrawer() {
   const dark = getState().settings.theme === 'dark';
   const voiceText = document.getElementById('voicePillText')?.textContent || '语音就绪';
   const items = [
-    { route: 'cet6-listening', icon: 'target', title: '六级听力特训', desc: '800 真题词 · 400 技巧微真题' },
-    { route: 'listening', icon: 'headphones', title: '雅思听力填空', desc: '5873 词全量 · 乱序美音' },
+    { route: 'cet6-wt', icon: 'edit', title: '六级写译特训', desc: '800 真题写译词 · 整句互译' },
+    { route: 'cet6-listening', icon: 'target', title: '六级听力精听', desc: '800 短句 · 400 男女慢速对话' },
+    { route: 'listening', icon: 'headphones', title: '雅思听力精听', desc: '5873 词 · 滚雪球 / 选词 / 提示填空' },
     { route: 'books', icon: 'books', title: '词库中心', desc: '浏览与导入词库' },
     { route: 'scene', icon: 'image', title: '生活场景看图', desc: '18 个真实生活场景' },
     { route: 'checkin', icon: 'calendar', title: '打卡海报', desc: '成绩汇总与 PNG 导出' },
@@ -201,7 +224,10 @@ function openMoreDrawer() {
           <span class="voice-dot ready-dot" aria-hidden="true"></span>
           <span>${voiceText}</span>
         </button>
-        <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色模式' : '深色模式'}</button>
+        <div class="sheet-footer-ops">
+          <button class="btn btn-sm btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 13)} 刷新最新版</button>
+          <button class="btn btn-sm" type="button" data-action="toggle-theme">${uiIcon(dark ? 'sun' : 'moon', 14)} ${dark ? '浅色' : '深色'}</button>
+        </div>
       </div>
     </div>
   `, { sheet: true });
@@ -212,6 +238,7 @@ function afterRender() {
     case 'study': afterStudyRender(render); break;
     case 'listening': afterListeningRender(render); break;
     case 'cet6-listening': afterCet6ListeningRender(render); break;
+    case 'cet6-wt': afterCet6WtRender(render); break;
     case 'test': afterTestRender(currentRoute.params); break;
     case 'scene': afterSceneRender(render); break;
     case 'settings': afterSettingsRender(render); break;
@@ -246,6 +273,7 @@ function dispatchAction(action, el) {
   if (handleSettingsAction(action, el, render)) return;
   if (handleListeningAction(action, el, render, navigate)) return;
   if (handleCet6ListeningAction(action, el, render, navigate)) return;
+  if (handleCet6WtAction(action, el, render, navigate)) return;
 
   switch (action) {
     case 'nav': {
@@ -265,6 +293,9 @@ function dispatchAction(action, el) {
     }
     case 'modal-close':
       closeModal(); break;
+    case 'dismiss-update-banner':
+      updateBannerDismissed = true;
+      render(); break;
     case 'toggle-theme':
       toggleTheme(); break;
     case 'set-theme': {
@@ -628,6 +659,9 @@ function bindGlobalEvents() {
     if (currentRoute.view === 'cet6-listening') {
       if (handleCet6ListeningKey(e, render)) return;
     }
+    if (currentRoute.view === 'cet6-wt') {
+      if (handleCet6WtKey(e, render)) return;
+    }
 
     // Study List keyboard controls
     if (currentRoute.view === 'study' && document.getElementById('wordList')) {
@@ -698,6 +732,7 @@ function bindGlobalEvents() {
     if (next.view !== 'study') stopContinuousPlayer();
     if (next.view !== 'listening') stopListeningPlayer();
     if (next.view !== 'cet6-listening') stopCet6ListeningPlayer();
+    if (next.view !== 'cet6-wt') stopCet6WtPlayer();
     currentRoute = next;
     render();
     scrollToTopInstant();
@@ -739,6 +774,18 @@ function bootstrap() {
   render();
 
   probeCapabilities();
+  probeLocalAi().then((ready) => {
+    if (ready && (currentRoute.view === 'cet6-wt' || currentRoute.view === 'settings')) {
+      render();
+    }
+  });
+  setTimeout(() => {
+    checkForNewVersion().then((info) => {
+      if (info && info.hasUpdate && !updateBannerDismissed) {
+        render();
+      }
+    });
+  }, 2200);
   initAutoSync((res) => {
     if (res === 'pulled' || res === 'merged-pushed') {
       toast('已从云端智能合并最新进度', 'success');

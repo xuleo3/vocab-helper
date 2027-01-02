@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="词汇助手 Pro">
-  <link rel="stylesheet" href="css/app.css?v=433">
+  <link rel="stylesheet" href="css/app.css?v=551">
 </head>
 <body>
   <div class="liquid-backdrop" aria-hidden="true">
@@ -45,6 +45,9 @@
       </a>
       <a class="tab" href="#/cet6-listening" data-route="cet6-listening">
         <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 10a3 3 0 1 1 6 0c0 2-3 2.5-3 4.5"/><path d="M12 17h.01"/></svg></span><span>六级听力</span>
+      </a>
+      <a class="tab" href="#/cet6-wt" data-route="cet6-wt">
+        <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></span><span>六级写译</span>
       </a>
       <a class="tab" href="#/test" data-route="test">
         <span class="tab-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.8 12.2 2.2 2.2 4.4-4.6"/></svg></span><span>测试</span>
@@ -112,10 +115,11 @@
   <script src="data/vocab_enrich.js?v=400"></script>
   <script src="data/cet6_clusters.js?v=400"></script>
   <script src="data/wanglu_context.js?v=424"></script>
-  <script src="data/cet6_listening_data.js?v=433"></script>
+  <script src="data/cet6_listening_data.js?v=520"></script>
+  <script src="data/cet6_wt_data.js?v=540"></script>
 
   <!-- Single-file bundled application for fast mobile loading & offline PWA -->
-  <script defer src="dist/app.bundle.js?v=433"></script>
+  <script defer src="dist/app.bundle.js?v=551"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       const hadController = !!navigator.serviceWorker.controller;
@@ -127,7 +131,7 @@
         }
       });
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=433').then((reg) => {
+        navigator.serviceWorker.register('sw.js?v=551').then((reg) => {
           if (reg && reg.update) reg.update().catch(() => {});
         }).catch(() => {});
       });

@@ -18,7 +18,11 @@ import {
   getSyncPass, setSyncPass, getAutoSync, setAutoSync, cloudPush, cloudPull, cloudSync
 } from '../core/cloud.js';
 import {
-  PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall
+  AI_PRESETS, getAiConfig, saveAiConfig, clearAiKey, getAiStatus, testAiConnection, probeLocalAi
+} from '../core/ai.js';
+import {
+  APP_VERSION, PERM_PWA_URL, getEnvFlags, getOfflineReadiness, warmOfflineCache, promptPwaInstall,
+  checkForNewVersion, forceUpdateToLatest
 } from '../core/pwa.js';
 import { esc, downloadBlob, formatBytes } from '../core/utils.js';
 import { confirmBox, toast } from '../ui/components.js';
@@ -32,10 +36,12 @@ export function renderSettings() {
   const ukVoices = NEURAL_VOICES.filter((v) => v.accent === 'en-GB');
   const pass = getSyncPass();
   const env = getEnvFlags();
+  const aiCfg = getAiConfig();
+  const aiStatus = getAiStatus();
 
   return `
     <div class="page-head">
-      <h1>设置中心 <span class="tag tag-blue">v4.3.3</span></h1>
+      <h1>设置中心 <span class="tag tag-blue">v${esc(APP_VERSION)}</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 
@@ -66,10 +72,12 @@ export function renderSettings() {
         </div>
       ` : ''}
 
-      <div id="pwaStatusBox" class="small muted" style="margin-bottom:12px">正在检测离线缓存与桌面安装状态…</div>
+      <div id="pwaStatusBox" class="small muted" style="margin-bottom:8px">正在检测离线缓存与桌面安装状态…</div>
+      <div id="pwaVersionLine" class="small" style="margin-bottom:12px;color:var(--text-secondary)">当前版本 <b>v${esc(APP_VERSION)}</b> · 刷新只会更新界面与题库，不会清空进度、错题、AI Key 或离线语音包。</div>
 
       <div class="btn-row" style="margin-bottom:10px">
-        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('refresh', 14)} 一键补齐并验证离线缓存</button>
+        <button class="btn btn-sm btn-primary" type="button" data-action="pwa-force-update">${uiIcon('refresh', 14)} 刷新到最新版本</button>
+        <button class="btn btn-sm" type="button" data-action="pwa-warm-cache" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('download', 14)} 一键补齐并验证离线缓存</button>
         <button class="btn btn-sm" type="button" data-action="pwa-install" ${env.isInsecureLan ? 'disabled' : ''}>${uiIcon('smartphone', 14)} 安装到手机桌面</button>
         <button class="btn btn-sm" type="button" data-action="copy-perm-url">${uiIcon('copy', 14)} 复制永久离线网址</button>
       </div>
@@ -176,6 +184,52 @@ export function renderSettings() {
           <div class="muted small" style="margin-top:6px">提示：如手机首次打不开，请在 Windows 防火墙中允许 Python 或放行该端口。</div>
         </div>
       ` : ''}
+    </div>
+
+    <div class="section-title"><h2>${uiIcon('sparkles', 16)} AI 写译批改引擎（DeepSeek / 兼容接口）</h2></div>
+    <div class="card form-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <div>
+          <span class="tag ${aiStatus.ready ? 'tag-green' : 'tag-amber'}">${esc(aiStatus.label)}</span>
+          <div class="muted small" style="margin-top:4px">
+            ${aiStatus.hasClientKey
+              ? '手机与电脑均直接连接 HTTPS 官方接口（国内免 VPN，无需电脑开机），API Key 仅保存在本机浏览器。'
+              : (aiStatus.localReady
+                ? '当前已自动接入电脑本地代理 <code>/api/ai-grade</code>（无需在网页里填写 Key）；若在手机或 GitHub Pages 上使用，在下方粘贴一次 Key 即可免 VPN 直连。'
+                : '用于「六级写译特训」的整句逐句批改、六级估分与追问教学。API Key 仅保存在本机浏览器 localStorage，绝不上传 GitHub 或云同步备份。')}
+          </div>
+        </div>
+        <button class="btn btn-sm" type="button" data-action="ai-test-conn">${uiIcon('activity', 13)} 测试连接</button>
+      </div>
+
+      <div class="form-group">
+        <label>AI 服务商预设</label>
+        <select class="input" id="setAiProvider">
+          ${AI_PRESETS.map((p) => `<option value="${esc(p.id)}" ${aiCfg.provider === p.id ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+        </select>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="form-group">
+          <label>API Base URL</label>
+          <input class="input" id="setAiBaseUrl" type="url" value="${esc(aiCfg.baseUrl)}" placeholder="https://api.deepseek.com">
+        </div>
+        <div class="form-group">
+          <label>模型名称</label>
+          <input class="input" id="setAiModel" type="text" value="${esc(aiCfg.model)}" placeholder="deepseek-chat">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>API Key（仅保存在本机浏览器，不进 GitHub / 备份）</label>
+        <input class="input" id="setAiKey" type="password" value="${esc(aiCfg.apiKey)}" placeholder="${aiStatus.localReady ? '本地电脑已自动就绪，手机使用请在此粘贴 sk-…' : '输入 sk-…（例如 DeepSeek API Key）'}">
+      </div>
+      <div class="form-group">
+        <label class="check"><input type="checkbox" id="setAiAutoGrade" ${aiCfg.autoGrade ? 'checked' : ''}> 整句写译提交后自动调用 AI 老师逐句批改</label>
+      </div>
+      <div class="btn-row tight">
+        <button class="btn btn-sm btn-primary" type="button" data-action="ai-save-cfg">${uiIcon('check', 13)} 保存 AI 配置</button>
+        <button class="btn btn-sm" type="button" data-action="ai-clear-key">${uiIcon('trash', 13)} 清空本机 Key</button>
+      </div>
+      <div class="muted small" id="aiTestStatus" style="margin-top:8px"></div>
     </div>
 
     <div class="section-title"><h2>${uiIcon('sliders', 16)} 判分与学习目标</h2></div>
@@ -305,6 +359,25 @@ export function afterSettingsRender(rerender) {
   bind('setDailyGoal', 'change', (el) => { setSettings({ dailyGoal: parseInt(el.value, 10) }); toast('每日目标已更新'); });
   bind('setAutoMaster', 'change', (el) => { setSettings({ autoMaster: el.checked }); toast('已保存'); });
   bind('clAuto', 'change', (el) => { setAutoSync(el.checked); toast(el.checked ? '已开启自动同步' : '已关闭自动同步'); });
+  bind('setAiProvider', 'change', (el) => {
+    const preset = AI_PRESETS.find((p) => p.id === el.value);
+    if (preset && preset.id !== 'custom') {
+      const u = document.getElementById('setAiBaseUrl');
+      const m = document.getElementById('setAiModel');
+      if (u) u.value = preset.baseUrl;
+      if (m) m.value = preset.model;
+    }
+  });
+  bind('setAiAutoGrade', 'change', (el) => {
+    saveAiConfig({ autoGrade: el.checked });
+    toast(el.checked ? '已开启提交后自动 AI 批改' : '已改为手动点击 AI 批改');
+  });
+  probeLocalAi().then((ready) => {
+    const curBadge = document.querySelector('#aiTestStatus');
+    if (ready && curBadge && !curBadge.textContent) {
+      curBadge.textContent = '本地电脑检测：/api/ai-grade 已就绪。';
+    }
+  });
 
   getClientAudioCacheCount().then((cnt) => {
     const info = document.getElementById('audioCacheInfo');
@@ -374,6 +447,18 @@ export function afterSettingsRender(rerender) {
     const box = document.getElementById('pwaStatusBox');
     if (box) box.innerHTML = formatPwaStatusHtml(r);
   });
+
+  checkForNewVersion().then((info) => {
+    const vl = document.getElementById('pwaVersionLine');
+    if (!vl) return;
+    if (!info.online) {
+      vl.innerHTML = `当前版本 <b>v${esc(APP_VERSION)}</b> · 当前离线（联网后可检测并刷新最新版）`;
+    } else if (info.hasUpdate) {
+      vl.innerHTML = `<span class="tag tag-amber">发现新版本 v${esc(info.remoteVersion)}</span> 点击「刷新到最新版本」即可一键拉取（不会清空进度、AI Key 或离线语音包）。`;
+    } else {
+      vl.innerHTML = `当前版本 <b>v${esc(APP_VERSION)}</b> · <b>已是最新版本 ✓</b>（刷新不会清空进度、AI Key 或离线语音包）`;
+    }
+  });
 }
 
 export function handleSettingsAction(action, el, rerender) {
@@ -386,6 +471,20 @@ export function handleSettingsAction(action, el, rerender) {
       } else {
         toast(`请复制网址：${PERM_PWA_URL}`);
       }
+      return true;
+    }
+    case 'pwa-force-update': {
+      const prog = document.getElementById('pwaActionProg');
+      if (prog) prog.textContent = '正在准备刷新到最新版本…';
+      toast('正在检测并拉取最新版本…');
+      forceUpdateToLatest((msg) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = msg;
+      }).catch((e) => {
+        const elP = document.getElementById('pwaActionProg');
+        if (elP) elP.textContent = e.message;
+        toast(e.message, 'error', 4200);
+      });
       return true;
     }
     case 'pwa-warm-cache': {
@@ -517,6 +616,54 @@ export function handleSettingsAction(action, el, rerender) {
         if (res === 'merged') { toast('已下载并智能合并云端进度', 'success'); rerender(); }
         else toast('云端还没有数据，可先上传本机进度');
       }).catch((e) => toast(`下载失败：${e.message}`, 'error', 4200));
+      return true;
+    }
+    case 'ai-save-cfg': {
+      const provider = (document.getElementById('setAiProvider')?.value || 'deepseek').trim();
+      const baseUrl = (document.getElementById('setAiBaseUrl')?.value || '').trim().replace(/\/+$/, '');
+      const model = (document.getElementById('setAiModel')?.value || '').trim();
+      const apiKey = (document.getElementById('setAiKey')?.value || '').trim();
+      const autoGrade = !!document.getElementById('setAiAutoGrade')?.checked;
+      if (baseUrl && !/^https:\/\//i.test(baseUrl)) {
+        toast('API Base URL 必须以 https:// 开头', 'error');
+        return true;
+      }
+      saveAiConfig({ provider, baseUrl, model, apiKey, autoGrade });
+      toast('AI 配置已保存（仅保存在本机浏览器）', 'success');
+      rerender();
+      return true;
+    }
+    case 'ai-clear-key': {
+      clearAiKey();
+      toast('已清空本机保存的 API Key');
+      rerender();
+      return true;
+    }
+    case 'ai-test-conn': {
+      const provider = (document.getElementById('setAiProvider')?.value || 'deepseek').trim();
+      const baseUrl = (document.getElementById('setAiBaseUrl')?.value || '').trim().replace(/\/+$/, '');
+      const model = (document.getElementById('setAiModel')?.value || '').trim();
+      const apiKey = (document.getElementById('setAiKey')?.value || '').trim();
+      const autoGrade = !!document.getElementById('setAiAutoGrade')?.checked;
+      if (baseUrl && !/^https:\/\//i.test(baseUrl)) {
+        toast('API Base URL 必须以 https:// 开头', 'error');
+        return true;
+      }
+      saveAiConfig({ provider, baseUrl, model, apiKey, autoGrade });
+      const statusEl = document.getElementById('aiTestStatus');
+      if (statusEl) statusEl.textContent = '正在测试 AI 接口连接…';
+      toast('正在测试 AI 连接…');
+      testAiConnection().then((res) => {
+        const msg = `连接成功 ✓（${res.ms} ms，回复：${res.reply}）`;
+        const elS = document.getElementById('aiTestStatus');
+        if (elS) elS.textContent = msg;
+        toast(msg, 'success', 3800);
+      }).catch((err) => {
+        const msg = `连接失败：${err.message}`;
+        const elS = document.getElementById('aiTestStatus');
+        if (elS) elS.textContent = msg;
+        toast(msg, 'error', 4500);
+      });
       return true;
     }
     case 'export-data': {
