@@ -3713,13 +3713,13 @@ exports.initAutoSync = initAutoSync;
 // - Audits & warms APP_CACHE_NAME so Android works with NO VPN & NO PC
 // ============================================================
 const PERM_PWA_URL = 'https://xuleo3.github.io/vocab-helper/';
-const APP_CACHE_NAME = 'vocab-pro-app-v432';
+const APP_CACHE_NAME = 'vocab-pro-app-v433';
 const CORE_OFFLINE_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest?v=413',
-  './css/app.css?v=432',
-  './dist/app.bundle.js?v=432',
+  './css/app.css?v=433',
+  './dist/app.bundle.js?v=433',
   './data/data.js',
   './data/wanglu_data.js',
   './data/ship_data.js',
@@ -3728,7 +3728,7 @@ const CORE_OFFLINE_ASSETS = [
   './data/vocab_enrich.js?v=400',
   './data/cet6_clusters.js?v=400',
   './data/wanglu_context.js?v=424',
-  './data/cet6_listening_data.js?v=432'
+  './data/cet6_listening_data.js?v=433'
 ];
 const OPTIONAL_OFFLINE_ASSETS = [
   './icons/icon-180.png?v=413',
@@ -4903,6 +4903,7 @@ const audioCacheTask = {
 // Unified continuous player for Wanglu listening & Oral shadowing
 const player = {
   mode: null, // 'wanglu' | 'oral'
+  scopeKey: '', // `${bookId}|${unitId || 'all'}`
   ids: [],
   idx: 0,
   repeatDone: 0,
@@ -4915,6 +4916,27 @@ const player = {
   token: 0,
   gapTimer: null
 };
+
+function currentScopeKey() {
+  return `${currentStudyBookId}|${currentStudyUnitId || 'all'}`;
+}
+
+function syncPlayerScope(key) {
+  if (player.scopeKey === key) return;
+  if (player.playing || player.paused || player.ids.length || player.scopeKey) {
+    player.playing = false;
+    player.paused = false;
+    player.token++;
+    player.repeatDone = 0;
+    if (player.gapTimer) { clearTimeout(player.gapTimer); player.gapTimer = null; }
+    stopSpeech();
+    player.ids = [];
+    player.idx = 0;
+    player.rangeStart = 0;
+    player.rangeEnd = 0;
+  }
+  player.scopeKey = key;
+}
 function setFloatingDockMode(mode) {
   player.dockMode = (mode === 'expanded' || mode === 'mini') ? mode : 'compact';
   renderFloatingPlayer();
@@ -4934,6 +4956,11 @@ function stopContinuousPlayer() {
   player.token++;
   player.repeatDone = 0;
   if (player.gapTimer) { clearTimeout(player.gapTimer); player.gapTimer = null; }
+  player.ids = [];
+  player.idx = 0;
+  player.rangeStart = 0;
+  player.rangeEnd = 0;
+  player.scopeKey = '';
   stopSpeech();
   renderFloatingPlayer();
   updatePlayerInlineUI();
@@ -5070,9 +5097,10 @@ function startContinuousPlayer(mode, opts = {}) {
   if (player.playing) return;
   const lp = document.getElementById('studioLoop');
   player.loop = !!(lp && lp.checked);
+  const scopeKey = currentScopeKey();
   player.mode = mode;
 
-  if (!opts.greenOnly && player.paused && player.ids.length && player.mode === mode) {
+  if (!opts.greenOnly && player.paused && player.ids.length && player.mode === mode && player.scopeKey === scopeKey) {
     player.paused = false;
     player.playing = true;
     playStep(Math.min(player.idx, player.ids.length - 1), 0);
@@ -5082,8 +5110,13 @@ function startContinuousPlayer(mode, opts = {}) {
   let ids = currentBrowseIds.slice();
   if (!ids.length) { toast('当前单元没有内容', 'error'); return; }
 
+  const sameScope = player.scopeKey === scopeKey;
+  if (!sameScope) {
+    player.rangeStart = 0;
+    player.rangeEnd = 0;
+  }
   let startIdx = 0;
-  if (!opts.greenOnly && player.ids.length && player.ids.join(',') === ids.join(',')) {
+  if (!opts.greenOnly && sameScope && player.ids.length && player.ids.join(',') === ids.join(',')) {
     startIdx = Math.max(0, Math.min(ids.length - 1, player.idx || 0));
   }
   if (opts.greenOnly) {
@@ -5092,6 +5125,7 @@ function startContinuousPlayer(mode, opts = {}) {
     startIdx = 0;
   }
 
+  player.scopeKey = scopeKey;
   player.ids = ids;
   player.idx = startIdx;
   player.paused = false;
@@ -5113,8 +5147,10 @@ function toggleContinuousPlayer(mode) {
   else startContinuousPlayer(mode || player.mode || 'wanglu');
 }
 function seekContinuousPlayer(oneBasedPos) {
-  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  const scopeKey = currentScopeKey();
+  const ids = (player.ids.length && player.scopeKey === scopeKey) ? player.ids : currentBrowseIds.slice();
   if (!ids.length) return;
+  player.scopeKey = scopeKey;
   player.ids = ids;
   const i = Math.max(0, Math.min(ids.length - 1, (Number(oneBasedPos) || 1) - 1));
   player.idx = i;
@@ -5146,6 +5182,7 @@ function startPlayerFromIndex(zeroBasedIdx, mode) {
   const lp = document.getElementById('studioLoop');
   if (lp) player.loop = !!lp.checked;
   player.mode = mode || player.mode || (getCurrentBook()?.kind === 'oral' ? 'oral' : 'wanglu');
+  player.scopeKey = currentScopeKey();
   player.ids = ids;
   const target = Math.max(0, Math.min(ids.length - 1, Number(zeroBasedIdx) || 0));
   player.idx = target;
@@ -5164,10 +5201,12 @@ function jumpContinuousPlayer(delta) {
   toast(`已跳到第 ${next + 1} / ${ids.length} 词`);
 }
 function setPlayerRange(startOneBased, endOneBased) {
-  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  const scopeKey = currentScopeKey();
+  const ids = (player.ids.length && player.scopeKey === scopeKey) ? player.ids : currentBrowseIds.slice();
   const total = Math.max(1, ids.length);
   const s = Math.max(1, Math.min(total, Number(startOneBased) || 1));
   const e = Math.max(1, Math.min(total, Number(endOneBased) || total));
+  player.scopeKey = scopeKey;
   player.rangeStart = Math.min(s, e);
   player.rangeEnd = Math.max(s, e);
   player.loop = true;
@@ -5790,6 +5829,7 @@ function renderOralStudioPanel(st) {
 function renderStudyList(book, words, unitId, listMode) {
   currentBrowseIds = words.map((w) => w.id);
   const key = `${book.id}|${unitId || 'all'}`;
+  syncPlayerScope(key);
   if (browseState.key !== key) {
     browseState.key = key;
     browseState.query = '';
@@ -9263,7 +9303,7 @@ function renderSettings() {
 
   return `
     <div class="page-head">
-      <h1>设置中心 <span class="tag tag-blue">v4.3.2</span></h1>
+      <h1>设置中心 <span class="tag tag-blue">v4.3.3</span></h1>
       <p class="muted">管理外观昼夜模式、离线 PWA、微软神经网络语音、判分规则与云同步。</p>
     </div>
 

@@ -68,6 +68,7 @@ const audioCacheTask = {
 // Unified continuous player for Wanglu listening & Oral shadowing
 const player = {
   mode: null, // 'wanglu' | 'oral'
+  scopeKey: '', // `${bookId}|${unitId || 'all'}`
   ids: [],
   idx: 0,
   repeatDone: 0,
@@ -80,6 +81,27 @@ const player = {
   token: 0,
   gapTimer: null
 };
+
+function currentScopeKey() {
+  return `${currentStudyBookId}|${currentStudyUnitId || 'all'}`;
+}
+
+function syncPlayerScope(key) {
+  if (player.scopeKey === key) return;
+  if (player.playing || player.paused || player.ids.length || player.scopeKey) {
+    player.playing = false;
+    player.paused = false;
+    player.token++;
+    player.repeatDone = 0;
+    if (player.gapTimer) { clearTimeout(player.gapTimer); player.gapTimer = null; }
+    stopSpeech();
+    player.ids = [];
+    player.idx = 0;
+    player.rangeStart = 0;
+    player.rangeEnd = 0;
+  }
+  player.scopeKey = key;
+}
 
 export function setFloatingDockMode(mode) {
   player.dockMode = (mode === 'expanded' || mode === 'mini') ? mode : 'compact';
@@ -102,6 +124,11 @@ export function stopContinuousPlayer() {
   player.token++;
   player.repeatDone = 0;
   if (player.gapTimer) { clearTimeout(player.gapTimer); player.gapTimer = null; }
+  player.ids = [];
+  player.idx = 0;
+  player.rangeStart = 0;
+  player.rangeEnd = 0;
+  player.scopeKey = '';
   stopSpeech();
   renderFloatingPlayer();
   updatePlayerInlineUI();
@@ -240,9 +267,10 @@ export function startContinuousPlayer(mode, opts = {}) {
   if (player.playing) return;
   const lp = document.getElementById('studioLoop');
   player.loop = !!(lp && lp.checked);
+  const scopeKey = currentScopeKey();
   player.mode = mode;
 
-  if (!opts.greenOnly && player.paused && player.ids.length && player.mode === mode) {
+  if (!opts.greenOnly && player.paused && player.ids.length && player.mode === mode && player.scopeKey === scopeKey) {
     player.paused = false;
     player.playing = true;
     playStep(Math.min(player.idx, player.ids.length - 1), 0);
@@ -252,8 +280,13 @@ export function startContinuousPlayer(mode, opts = {}) {
   let ids = currentBrowseIds.slice();
   if (!ids.length) { toast('当前单元没有内容', 'error'); return; }
 
+  const sameScope = player.scopeKey === scopeKey;
+  if (!sameScope) {
+    player.rangeStart = 0;
+    player.rangeEnd = 0;
+  }
   let startIdx = 0;
-  if (!opts.greenOnly && player.ids.length && player.ids.join(',') === ids.join(',')) {
+  if (!opts.greenOnly && sameScope && player.ids.length && player.ids.join(',') === ids.join(',')) {
     startIdx = Math.max(0, Math.min(ids.length - 1, player.idx || 0));
   }
   if (opts.greenOnly) {
@@ -262,6 +295,7 @@ export function startContinuousPlayer(mode, opts = {}) {
     startIdx = 0;
   }
 
+  player.scopeKey = scopeKey;
   player.ids = ids;
   player.idx = startIdx;
   player.paused = false;
@@ -286,8 +320,10 @@ export function toggleContinuousPlayer(mode) {
 }
 
 export function seekContinuousPlayer(oneBasedPos) {
-  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  const scopeKey = currentScopeKey();
+  const ids = (player.ids.length && player.scopeKey === scopeKey) ? player.ids : currentBrowseIds.slice();
   if (!ids.length) return;
+  player.scopeKey = scopeKey;
   player.ids = ids;
   const i = Math.max(0, Math.min(ids.length - 1, (Number(oneBasedPos) || 1) - 1));
   player.idx = i;
@@ -321,6 +357,7 @@ export function startPlayerFromIndex(zeroBasedIdx, mode) {
   const lp = document.getElementById('studioLoop');
   if (lp) player.loop = !!lp.checked;
   player.mode = mode || player.mode || (getCurrentBook()?.kind === 'oral' ? 'oral' : 'wanglu');
+  player.scopeKey = currentScopeKey();
   player.ids = ids;
   const target = Math.max(0, Math.min(ids.length - 1, Number(zeroBasedIdx) || 0));
   player.idx = target;
@@ -341,10 +378,12 @@ export function jumpContinuousPlayer(delta) {
 }
 
 export function setPlayerRange(startOneBased, endOneBased) {
-  const ids = player.ids.length ? player.ids : currentBrowseIds.slice();
+  const scopeKey = currentScopeKey();
+  const ids = (player.ids.length && player.scopeKey === scopeKey) ? player.ids : currentBrowseIds.slice();
   const total = Math.max(1, ids.length);
   const s = Math.max(1, Math.min(total, Number(startOneBased) || 1));
   const e = Math.max(1, Math.min(total, Number(endOneBased) || total));
+  player.scopeKey = scopeKey;
   player.rangeStart = Math.min(s, e);
   player.rangeEnd = Math.max(s, e);
   player.loop = true;
@@ -972,6 +1011,7 @@ function renderOralStudioPanel(st) {
 function renderStudyList(book, words, unitId, listMode) {
   currentBrowseIds = words.map((w) => w.id);
   const key = `${book.id}|${unitId || 'all'}`;
+  syncPlayerScope(key);
   if (browseState.key !== key) {
     browseState.key = key;
     browseState.query = '';
